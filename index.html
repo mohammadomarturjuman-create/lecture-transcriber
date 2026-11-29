@@ -125,6 +125,13 @@ footer{font-size:13px;color:var(--mute)}
         <option value="general">General notes</option>
       </select>
 
+      <label for="quality">Accuracy</label>
+      <select id="quality">
+        <option value="precise" selected>Precise: listens more carefully (recommended)</option>
+        <option value="fast">Fast: quicker, slightly less accurate</option>
+      </select>
+      <p class="hint">For the highest accuracy on heavy dialect, also choose the Pro model above.</p>
+
       <label for="parallel">Speed (parts transcribed at the same time)</label>
       <select id="parallel">
         <option value="3">Standard: 3 at once (free key)</option>
@@ -203,12 +210,12 @@ footer{font-size:13px;color:var(--mute)}
 const $ = id => document.getElementById(id);
 const API = 'https://generativelanguage.googleapis.com';
 const FF_CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/';
-const CHUNK_SEC = 600;
+const CHUNK_SEC = 600, OVERLAP = 6;
 const FALLBACKS = ['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.5-flash-lite','gemini-pro-latest','gemini-2.5-pro'];
 let file = null, duration = 0, segments = [], notesMd = '', abort = null, job = null, ff = null, deadModels = new Set(), noThink = new Set();
 
 const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
-['key','model','ctx','style','parallel'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='model'&&![...$('model').options].some(o=>o.value===v))$('model').add(new Option(v,v));$(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).value))});
+['key','model','ctx','style','parallel','quality'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='model'&&![...$('model').options].some(o=>o.value===v))$('model').add(new Option(v,v));$(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).value))});
 
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = s => {s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
@@ -276,12 +283,12 @@ function cutChunk(j,i){
     const start=j.chunks[i], out='/c'+i;
     if(j.copyFmt){
       const ext=j.copyFmt==='mp3'?'.mp3':'.aac';
-      await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC),'-i',j.inPath,'-vn','-map','0:a:0','-c:a','copy','-f',j.copyFmt==='mp3'?'mp3':'adts','-y',out+ext]});
+      await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC+OVERLAP),'-i',j.inPath,'-vn','-map','0:a:0','-c:a','copy','-f',j.copyFmt==='mp3'?'mp3':'adts','-y',out+ext]});
       const u=await ff.call('read',{path:out+ext});
       if(u&&u.length>2000&&u.length<14e6) return {u8:u,mime:j.copyFmt==='mp3'?'audio/mp3':'audio/aac'};
       if(u&&u.length<=2000) return {u8:null};
     }
-    await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC),'-i',j.inPath,'-vn','-ac','1','-ar','16000','-c:a','libmp3lame','-b:a','32k','-y',out+'.mp3']});
+    await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC+OVERLAP),'-i',j.inPath,'-vn','-ac','1','-ar','16000','-c:a','libmp3lame','-b:a','48k','-y',out+'.mp3']});
     return {u8:await ff.call('read',{path:out+'.mp3'}),mime:'audio/mp3'};
   };
   const p=cutQueue.then(run,run);cutQueue=p.catch(()=>{});return p;
@@ -305,10 +312,13 @@ function modelChain(){
   return [sel,...FALLBACKS.filter(m=>m!==sel&&(known.includes(m)||FALLBACKS.includes(m)))].filter(m=>!deadModels.has(m)||m===sel);
 }
 function genConfig(model,json,fast){
-  const g={temperature:0.2,maxOutputTokens:65536,...(json?{responseMimeType:'application/json'}:{})};
+  const precise=$('quality').value==='precise', g3=!/2\.5|2\.0|1\.5/.test(model);
+  const g={maxOutputTokens:65536,...(json?{responseMimeType:'application/json'}:{})};
+  if(!g3) g.temperature=0; /* Gemini 3 models are tuned for their default temperature; lowering it can cause repetition */
   if(!noThink.has(model)){
-    if(/2\.5/.test(model)) g.thinkingConfig={thinkingBudget:/pro/.test(model)?128:(fast?0:1024)};
-    else if(/gemini-(3|4|flash-latest|flash-lite-latest|pro-latest)/.test(model)) g.thinkingConfig={thinkingLevel:fast?'minimal':'low'};
+    const deep=precise&&json;
+    if(!g3) g.thinkingConfig={thinkingBudget:deep?4096:(/pro/.test(model)?128:(fast?0:1024))};
+    else g.thinkingConfig={thinkingLevel:deep?'high':(fast?'minimal':'low')};
   }
   return g;
 }
@@ -393,34 +403,40 @@ function parseSegs(txt){
 
 /* prompts */
 function transcriptPrompt(rangeNote){
-  const orig=$('keepOrig').checked, spk=$('speakers').checked;
-  return `You are an expert transcriber and translator for recordings that switch freely between English, French, Egyptian Arabic and Lebanese Arabic, often within one sentence. Medical and scientific terminology is common.
+  const precise=$('quality').value==='precise', orig=precise||$('keepOrig').checked, spk=$('speakers').checked;
+  return `You are an expert medical transcriber and interpreter. The recording switches freely between English, French, Lebanese Arabic and Egyptian Arabic, often inside one sentence. Accuracy of every word is the priority.
 
-Task: ${rangeNote} Translate it faithfully into English.
+Task: ${rangeNote} Then translate it faithfully into English.
 
-Rules:
-- Cover every utterance. Do not summarise, skip, or merge distant parts.
-- Split into segments of one to three sentences, each with its start time as M:SS measured from the start of THIS audio clip.
-- "english": a faithful, natural English rendering. Keep technical terms, drug names, eponyms, numbers, units and doses exactly. Render French or Arabic technical terms in their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
-- ${orig?'"original": the verbatim wording in its spoken language and script. Arabic in Arabic script, French and English in Latin script, with code-switches kept as spoken.':'"original": empty string.'}
+How to work:
+1. Listen to the whole clip carefully before writing. ${orig?'First write the exact words as spoken in "original", then translate that wording into "english".':'Write the exact meaning of what is said in "english".'}
+2. Capture every word that is spoken. Do not summarise, shorten, paraphrase, skip, reorder or merge anything. Omit only pure hesitation sounds (uh, um, eh, euh) and false starts that are immediately repeated.
+3. Arabic dialect: write it exactly as spoken in Lebanese or Egyptian dialect (for example هيدا، شو، هلق، إزاي، دلوقتي، كده), never converted to Modern Standard Arabic. Use Arabic script for Arabic words.
+4. English or French words spoken inside an Arabic sentence stay in Latin script, spelled correctly (for example "الـ heart failure", "el tension artérielle").
+5. Medical and scientific terms, drug names, eponyms, abbreviations, numbers, units and doses must be spelled and written exactly and correctly (standard medical English spelling, generic drug names as said).
+6. When a word is hard to hear, decide on the most likely word from the sound and the medical context and write it normally. Never add question marks, brackets, notes or comments about uncertainty.
+7. Skip silence, noise and fully inaudible stretches without marking them. If the clip has no speech, return an empty list.
+
+Output fields for each segment of one to three sentences:
+- "t": start time as M:SS from the start of THIS audio clip.
+- "original": ${orig?'the exact spoken words in their spoken language and script.':'empty string.'}
+- "english": a complete, faithful English translation of that segment. English that was spoken in English stays word for word. French and Arabic medical terms take their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
 - "lang": one of "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed".
-- ${spk?'"speaker": a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'"speaker": empty string.'}
-- If a word is unclear, give your best reading followed by [?]. Mark long inaudible stretches as [inaudible].
-- Ignore silence and background noise. If the clip has no speech, return an empty list.
-${$('ctx').value.trim()?'\nContext from the user (use it for names and terminology):\n'+$('ctx').value.trim()+'\n':''}
+- "speaker": ${spk?'a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'empty string.'}
+${$('ctx').value.trim()?'\nContext from the user (use it for names, spellings and terminology):\n'+$('ctx').value.trim()+'\n':''}
 Return only JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]}`;
 }
 const STYLES={
-  lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable, with timestamps), "Terminology" (term, meaning, and the original French or Arabic phrase if one was used), "Questions to verify" (unclear or [?] items, with timestamps).`,
-  meeting:`Produce formal meeting minutes. Sections: "Summary", "Attendees mentioned", "Discussion by topic", "Decisions", "Action items" (owner, task, deadline if stated), "Open questions" (with timestamps).`,
-  interview:`Produce a research interview summary. Sections: "Summary", "Participant background", "Main themes" (each with supporting points and short paraphrased evidence with timestamps), "Notable statements", "Follow-up questions".`,
-  general:`Produce clear, well-organised notes. Sections: "Summary", "Main points" (in the order discussed, with sub-points), "Details worth keeping", "Action items or follow-ups", "Unclear passages" (with timestamps).`
+  lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable), "Terminology" (term, meaning, and the original French or Arabic phrase if one was used).`,
+  meeting:`Produce formal meeting minutes. Sections: "Summary", "Attendees mentioned", "Discussion by topic", "Decisions", "Action items" (owner, task, deadline if stated).`,
+  interview:`Produce a research interview summary. Sections: "Summary", "Participant background", "Main themes" (each with supporting points and short paraphrased evidence), "Notable statements".`,
+  general:`Produce clear, well-organised notes. Sections: "Summary", "Main points" (in the order discussed, with sub-points), "Details worth keeping", "Action items or follow-ups".`
 };
 function notesPrompt(){
-  const t=segments.map(s=>`[${s.t}]${s.speaker?' '+s.speaker+':':''} ${s.english}`).join('\n');
-  return `Below is a timed English transcript, translated from a recording in mixed English, French and Arabic. ${STYLES[$('style').value]}
+  const t=segments.map(s=>`${s.speaker?s.speaker+': ':''}${s.english}`).join('\n');
+  return `Below is an English transcript, translated from a recording in mixed English, French and Arabic. ${STYLES[$('style').value]}
 
-Requirements: be precise and complete. Do not invent facts that are not in the transcript. Preserve every number, dose, value and name exactly. Cite timestamps in brackets like [12:34] for important points. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
+Requirements: be precise and complete. Do not invent facts that are not in the transcript. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
 ${$('ctx').value.trim()?'\nContext: '+$('ctx').value.trim()+'\n':''}
 TRANSCRIPT:
 ${t}`;
@@ -451,6 +467,22 @@ async function prepareJob(){
   else for(let s=0;s<dur;s+=CHUNK_SEC)chunks.push(s);
   return {mode,inPath,dur,chunks,copyFmt,results:{},media:null,known:dur!==6*3600};
 }
+/* remove looping repeats and words duplicated where two pieces overlap */
+const wordsOf=s=>String(s||'').toLowerCase().match(/[\p{L}\p{N}']+/gu)||[];
+function dedupeRuns(arr){const out=[];for(const s of arr){const p=out[out.length-1];if(p&&p.english===s.english&&p.original===s.original)continue;out.push(s)}return out}
+function mergeChunks(j){
+  const keys=Object.keys(j.results).map(Number).sort((x,y)=>x-y),out=[];
+  for(const k of keys){
+    let arr=j.results[k];
+    const prev=j.results[k-1];
+    if(j.mode==='split'&&prev&&prev.length&&toSec(prev[prev.length-1].t)-j.chunks[k-1]>=CHUNK_SEC-30){
+      const last=prev[prev.length-1],tail=new Set(wordsOf(last.english+' '+(last.original||'')));
+      arr=arr.filter((s,n)=>{if(n>0||toSec(s.t)-j.chunks[k]>OVERLAP+2)return true;const w=wordsOf(s.english);return !(w.length>=2&&w.filter(x=>tail.has(x)).length/w.length>=0.8)});
+    }
+    out.push(...arr);
+  }
+  return out;
+}
 async function processJob(){
   const j=job, total=j.chunks.length, t0=performance.now();
   if(j.mode==='upload'&&!j.media){status('Uploading audio to Google...',5);j.media=await uploadFile(file)}
@@ -474,10 +506,12 @@ async function processJob(){
     active++;show();
     try{
       const txt=await generate(parts,true,label);
-      let got=parseSegs(txt).filter(s=>s&&(s.english||s.original)).map(s=>({...s,t:fmt(toSec(s.t)+offset)}));
+      let got=parseSegs(txt).filter(s=>s&&(s.english||s.original));
+      if(j.mode==='split') got=got.filter(s=>toSec(s.t)<CHUNK_SEC);
+      got=dedupeRuns(got).map(s=>({...s,english:String(s.english||'').replace(/\s*\[(?:\?|inaudible|unclear)\]/gi,''),t:fmt(toSec(s.t)+offset)}));
       if(j.mode==='upload'&&total>1) got=got.filter(s=>toSec(s.t)>=a-5&&toSec(s.t)<b+5);
       j.results[i]=got;
-      segments=Object.keys(j.results).sort((x,y)=>x-y).flatMap(k=>j.results[k]);
+      segments=mergeChunks(j);
       renderSegs();save();
     }finally{active--}
   }
@@ -511,10 +545,16 @@ async function start(resume){
     if(job) $('resume').hidden=false;
   }finally{$('go').disabled=!file;$('cancel').hidden=true;abort=null}
 }
+function cleanNotes(md){
+  md=md.replace(/[ \t]*[\[(](?:at |from |around )?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\s*[-\u2013]\s*(?:\d{1,2}:)?\d{1,2}:\d{2})?[\])]/g,'');
+  md=md.replace(/\s*\[(?:\?|inaudible|unclear)\]/gi,'');
+  md=md.replace(/^(#{1,6})\s*(?:questions? to verify|unclear (?:passages|points|items)|points? to (?:clarify|verify)|items? to verify|clarifications?(?: needed)?|open questions)\b[^\n]*\n[\s\S]*?(?=^#{1,6}\s|(?![\s\S]))/gim,'');
+  return md.trim();
+}
 async function makeNotes(){
   status('Writing structured notes (they appear as they are written)...',92);
   $('notes').innerHTML='';let pending=false;
-  notesMd=(await generate([{text:notesPrompt()}],false,'Notes',txt=>{notesMd=txt;if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}})).trim();
+  notesMd=cleanNotes(await generate([{text:notesPrompt()}],false,'Notes',txt=>{notesMd=cleanNotes(txt);if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}}));
   renderNotes();
 }
 $('go').onclick=()=>start(false);
