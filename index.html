@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lecture Transcriber</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600&family=Noto+Naskh+Arabic:wght@400;600&family=Tinos:ital,wght@0,400;0,700;1,400&family=Carlito:ital,wght@0,400;0,700;1,400&family=Arimo:ital,wght@0,400;0,700;1,400&family=Gelasio:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<style>
+/* VOICE: formal, clinical, quiet; a working instrument for lectures and rounds
+   IDEA: a ruled clinical notebook with a transcript margin
+   PICTURE: the working tool itself, upload panel then notes and timed transcript
+   COLOUR and TYPE: white ground, ink #14161a, deep teal #0b5d63; Libre Caslon titles, Inter body
+   LAYOUT: settings column beside the upload panel, results below in tabs */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6eceb);--mute:light-dark(#5b636b,#97a3a4);--rule:light-dark(#dfe3e6,#24323a);--teal:light-dark(#0b5d63,#5cc3c9);--soft:light-dark(#f2f7f7,#132024);--err:light-dark(#a3261b,#ff8f84)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:26px}
+.lede{color:var(--mute);max-width:62ch;margin:10px 0 0}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:28px;margin-top:28px}
+@media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
+.panel{border:1px solid var(--rule);border-radius:10px;padding:20px}
+label{display:block;font-size:14px;font-weight:500;margin:14px 0 6px}
+label:first-child{margin-top:0}
+input[type=text],input[type=password],select,textarea{width:100%;font:16px Inter,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:10px 12px;min-height:44px}
+textarea{min-height:76px;resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible,.drop:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>select,.row>input{flex:1 1 180px}
+.hint{font-size:13px;color:var(--mute);margin:6px 0 0}
+.hint a{color:var(--teal)}
+button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--teal);background:transparent;color:var(--teal);cursor:pointer}
+button.primary{background:var(--teal);color:var(--bg)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400;margin:12px 0 0}
+.check input{width:20px;height:20px;margin-top:2px;accent-color:var(--teal)}
+.drop{border:1.5px dashed var(--teal);border-radius:10px;background:var(--soft);padding:34px 18px;text-align:center;cursor:pointer;transition:background .2s}
+.drop.over{background:light-dark(#e2f0f0,#18303a)}
+.drop strong{font-family:"Libre Caslon Text",serif;font-weight:400;font-size:22px;display:block}
+.drop{display:block}
+.vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0)}
+audio{width:100%;margin-top:14px}
+.meta{font-size:14px;color:var(--mute);margin-top:8px}
+.progress{margin-top:16px;display:none}
+.bar{height:6px;background:var(--rule);border-radius:3px;overflow:hidden}
+.bar>i{display:block;height:100%;width:0;background:var(--teal);transition:width .4s}
+#status{font-size:14px;margin-top:8px}
+.err{color:var(--err)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--rule);margin-top:8px;flex-wrap:wrap}
+.tab{border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--mute);padding:0 14px}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--teal)}
+.view{display:none;padding-top:20px}.view.on{display:block}
+.notes{max-width:78ch}
+.notes h1,.notes h2,.notes h3{font-family:"Libre Caslon Text",serif;font-weight:400;margin:1.4em 0 .4em}
+.notes h1{font-size:30px}.notes h2{font-size:24px;border-bottom:1px solid var(--rule);padding-bottom:4px}.notes h3{font-size:19px}
+.notes table{border-collapse:collapse;width:100%;font-size:15px;display:block;overflow-x:auto}
+.notes th,.notes td{border:1px solid var(--rule);padding:6px 10px;text-align:left;vertical-align:top}
+.notes blockquote{margin:0;padding:4px 14px;border-left:3px solid var(--teal);color:var(--mute)}
+.seg{display:grid;grid-template-columns:72px minmax(0,1fr);gap:14px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.t{font:500 14px Inter;color:var(--teal);background:none;border:0;padding:0;min-height:0;text-align:left;cursor:pointer;white-space:nowrap}
+.who{font-size:13px;color:var(--mute);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lang{font-size:12px;border:1px solid var(--rule);border-radius:4px;padding:0 6px}
+.orig{font-size:15px;color:var(--mute);margin-top:4px}
+.orig[dir=rtl]{font-family:"Noto Naskh Arabic",serif;font-size:17px}
+.uncertain{background:light-dark(#fff4d6,#3a3216);padding:0 2px}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.empty{color:var(--mute);padding:28px 0}
+.notes,#segs,#copyArea{user-select:text;-webkit-user-select:text}
+.exportbar{margin-top:24px;padding-top:16px;border-top:1px solid var(--rule)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+.modal[hidden]{display:none}
+.sheet{background:var(--bg);border-radius:12px;padding:20px;width:min(640px,100%);max-height:90vh;display:flex;flex-direction:column}
+.sheet textarea{flex:1;min-height:40vh;font-size:15px}
+.pdfdoc{width:178mm;color:#14161a;background:#fff;font-size:11.5pt;line-height:1.5}
+.pdfdoc h1{font-size:22pt;margin:0 0 10pt;font-family:inherit;font-weight:700}
+.pdfdoc h2{font-size:15pt;color:#0b5d63;margin:16pt 0 6pt;font-family:inherit;font-weight:700;border-bottom:1px solid #d5dadd;padding-bottom:3pt}
+.pdfdoc h3{font-size:12.5pt;margin:12pt 0 4pt;font-family:inherit;font-weight:700}
+.pdfdoc table{border-collapse:collapse;width:100%;font-size:10.5pt;margin:6pt 0}
+.pdfdoc th,.pdfdoc td{border:1px solid #bfc5ca;padding:4pt 6pt;text-align:start;vertical-align:top}
+.pdfdoc th{background:#e6f0f0}
+.pdfdoc blockquote{margin:0;padding:2pt 10pt;border-left:3px solid #0b5d63;color:#444}
+.pdfdoc [dir=rtl]{font-family:'Noto Naskh Arabic',serif}
+#results{display:none}
+footer{font-size:13px;color:var(--mute)}
+@media(max-width:600px){.seg{grid-template-columns:minmax(0,1fr);gap:4px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="band">
+  <h1>Lecture Transcriber</h1>
+  <p class="lede">Upload a recording in any mix of English, French, and Egyptian or Lebanese Arabic. The app produces a timed English transcript and structured study notes.</p>
+
+  <div class="grid">
+    <section class="panel" aria-label="Settings">
+      <label for="key">Gemini API key</label>
+      <input id="key" type="password" autocomplete="off" placeholder="Paste your key">
+      <p class="hint">Free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. It is stored only in this browser.</p>
+
+      <label for="model">Model</label>
+      <div class="row">
+        <select id="model">
+          <option value="gemini-flash-latest">Gemini Flash (latest, recommended)</option>
+          <option value="gemini-flash-lite-latest">Gemini Flash-Lite (fastest)</option>
+          <option value="gemini-pro-latest">Gemini Pro (latest, more accurate, slower)</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+        </select>
+        <button id="loadModels" type="button">Load my models</button>
+      </div>
+
+      <label for="ctx">Context (optional, improves accuracy)</label>
+      <textarea id="ctx" placeholder="Example: Cardiology module lecture on heart failure. Lecturer: Dr. Haddad. Terms: HFrEF, BNP, sacubitril."></textarea>
+
+      <label for="style">Note style</label>
+      <select id="style">
+        <option value="lecture">Lecture study notes (medical)</option>
+        <option value="meeting">Meeting minutes</option>
+        <option value="interview">Interview or research summary</option>
+        <option value="general">General notes</option>
+      </select>
+
+      <label for="parallel">Speed (parts transcribed at the same time)</label>
+      <select id="parallel">
+        <option value="3">Standard: 3 at once (free key)</option>
+        <option value="6" selected>Fast: 6 at once</option>
+        <option value="12">Maximum: 12 at once (paid key)</option>
+      </select>
+      <p class="hint">A 2-hour recording is 12 parts. If you see "busy" messages often on a free key, choose Standard.</p>
+
+      <label class="check"><input id="keepOrig" type="checkbox" checked> Show the original-language wording beside each English line (turn off for about 40% faster results)</label>
+      <label class="check"><input id="speakers" type="checkbox" checked> Identify different speakers</label>
+      <label class="check"><input id="autoFallback" type="checkbox" checked> If the model is busy, switch automatically to another available model</label>
+    </section>
+
+    <section class="panel" aria-label="Audio">
+      <label class="drop" id="drop" for="file">
+        <strong>Tap to choose an audio file</strong>
+        <span class="meta">or drop it here. Any length or size: MP3, M4A, WAV, OGG, AAC, FLAC, WEBM, or video files</span>
+      </label>
+      <input id="file" type="file" class="vh">
+      <button id="pickBtn" type="button" style="margin-top:10px;width:100%">Choose file</button>
+      <audio id="player" controls hidden></audio>
+      <div class="meta" id="fileMeta"></div>
+      <div class="tools">
+        <button class="primary" id="go" type="button" disabled>Transcribe and take notes</button>
+        <button id="resume" type="button" hidden>Resume where it stopped</button>
+        <button id="cancel" type="button" hidden>Cancel</button>
+      </div>
+      <div class="progress" id="progress"><div class="bar"><i id="barFill"></i></div><div id="status" role="status"></div></div>
+    </section>
+  </div>
+</div>
+
+<div class="band" id="results">
+  <h2 id="resTitle">Results</h2>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-v="notesView">Notes</button>
+    <button class="tab" role="tab" aria-selected="false" data-v="transView">Transcript</button>
+  </div>
+  <div class="view on" id="notesView"><div class="notes" id="notes"></div></div>
+  <div class="view" id="transView"><div id="segs"></div></div>
+  <div class="exportbar">
+    <div class="row">
+      <label for="docFont" style="margin:0">Font for PDF and Word</label>
+      <select id="docFont" style="flex:0 1 220px">
+        <option value="times">Times New Roman</option>
+        <option value="calibri">Calibri</option>
+        <option value="arial">Arial</option>
+        <option value="georgia">Georgia</option>
+      </select>
+      <label class="check" style="margin:0"><input id="incTrans" type="checkbox"> Include the full transcript</label>
+    </div>
+    <div class="tools">
+      <button class="primary" id="dlPdf" type="button">Download PDF</button>
+      <button class="primary" id="dlDocx" type="button">Download Word</button>
+      <button id="copyNotes" type="button">Copy notes</button>
+      <button id="copyTrans" type="button">Copy transcript</button>
+      <button id="dlMd" type="button">Download .md</button>
+      <button id="dlTxt" type="button">Download transcript .txt</button>
+      <button id="regen" type="button">Regenerate notes</button>
+    </div>
+  </div>
+  <div id="copyBox" class="modal" hidden role="dialog" aria-label="Copy text">
+    <div class="sheet">
+      <h2>Copy your text</h2>
+      <p class="hint">Your browser blocked automatic copying. Tap "Select all", then press and hold the text and choose Copy.</p>
+      <textarea id="copyArea" readonly></textarea>
+      <div class="tools"><button class="primary" id="copySelect" type="button">Select all</button><button id="copyClose" type="button">Close</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="band"><footer>Audio is sent to Google's Gemini API using your own key. Uploaded files are deleted by Google automatically after 48 hours. Review the notes against the recording before relying on them for exams or clinical use.</footer></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const API = 'https://generativelanguage.googleapis.com';
+const FF_CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/';
+const CHUNK_SEC = 600;
+const FALLBACKS = ['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.5-flash-lite','gemini-pro-latest','gemini-2.5-pro'];
+let file = null, duration = 0, segments = [], notesMd = '', abort = null, job = null, ff = null, deadModels = new Set(), noThink = new Set();
+
+const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+['key','model','ctx','style','parallel'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='model'&&![...$('model').options].some(o=>o.value===v))$('model').add(new Option(v,v));$(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).value))});
+
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = s => {s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
+const toSec = t => String(t||'0').split(':').map(Number).reduce((a,b)=>a*60+(b||0),0);
+const status = (msg,pct,isErr) => {$('progress').style.display='block';$('status').textContent=msg;$('status').className=isErr?'err':'';if(pct!=null)$('barFill').style.width=pct+'%'};
+const sleep = ms => new Promise((r,j)=>{const t=setTimeout(r,ms);abort?.signal.addEventListener('abort',()=>{clearTimeout(t);j(new Error('cancelled'))},{once:true})});
+
+const MIME = {mp3:'audio/mp3',m4a:'audio/mp4',mp4:'audio/mp4',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',aac:'audio/aac',flac:'audio/flac',webm:'audio/webm',aiff:'audio/aiff'};
+const extOf = f => (f.name.split('.').pop()||'').toLowerCase();
+const mimeOf = f => MIME[extOf(f)]||f.type||'audio/mpeg';
+
+/* file selection */
+const pick = f => {
+  if(!f || f===file) return;
+  file = f; job = null; $('resume').hidden = true; duration = 0;
+  const p=$('player');p.src=URL.createObjectURL(f);p.hidden=false;
+  $('fileMeta').textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB';
+  p.onloadedmetadata=()=>{if(isFinite(p.duration)&&p.duration>0){duration=p.duration;$('fileMeta').textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB · '+fmt(duration)}};
+  $('go').disabled=false;
+  getFF().then(()=>{if(!abort)status('Ready.',0)}).catch(()=>{});
+};
+$('pickBtn').onclick=()=>$('file').click();
+$('file').addEventListener('change',e=>pick(e.target.files[0]));
+$('file').addEventListener('input',e=>pick(e.target.files[0]));
+['dragenter','dragover'].forEach(ev=>$('drop').addEventListener(ev,e=>{e.preventDefault();$('drop').classList.add('over')}));
+['dragleave','drop'].forEach(ev=>$('drop').addEventListener(ev,e=>{e.preventDefault();$('drop').classList.remove('over')}));
+$('drop').addEventListener('drop',e=>pick(e.dataTransfer.files[0]));
+
+/* in-browser audio splitter (ffmpeg.wasm): reads the file in place, so size does not matter */
+const WORKER_SRC = `let core,logs=[];
+self.onmessage=async e=>{const {id,type,data}=e.data;try{
+ if(type==='load'){importScripts(data.coreURL);core=await self.createFFmpegCore({mainScriptUrlOrBlob:data.coreURL+'#'+btoa(JSON.stringify({wasmURL:data.wasmURL}))});core.setLogger(l=>logs.push(l.message));core.FS.mkdir('/in');postMessage({id,ok:true});}
+ else if(type==='mount'){try{core.FS.unmount('/in')}catch(_){}core.FS.mount(core.FS.filesystems.WORKERFS,{files:[data.file]},'/in');postMessage({id,ok:true});}
+ else if(type==='exec'){logs=[];core.setTimeout(-1);const ret=core.exec(...data.args);core.reset();postMessage({id,ok:true,data:{ret,logs:logs.join('\\n')}});}
+ else if(type==='read'){let u=null;try{u=core.FS.readFile(data.path);core.FS.unlink(data.path)}catch(_){}postMessage({id,ok:true,data:u},u?[u.buffer]:[]);}
+}catch(err){postMessage({id,ok:false,error:String(err&&err.message||err)})}};`;
+function makeFF(){
+  const w = new Worker(URL.createObjectURL(new Blob([WORKER_SRC],{type:'text/javascript'})));
+  let n=0; const wait=new Map();
+  w.onmessage=e=>{const p=wait.get(e.data.id);if(!p)return;wait.delete(e.data.id);e.data.ok?p.res(e.data.data):p.rej(new Error(e.data.error))};
+  w.onerror=e=>{for(const p of wait.values())p.rej(new Error('Audio engine failed: '+(e.message||'worker error')));wait.clear()};
+  const call=(type,data)=>new Promise((res,rej)=>{const id=++n;wait.set(id,{res,rej});w.postMessage({id,type,data})});
+  return {call,kill:()=>w.terminate()};
+}
+let ffLoading=null;
+function getFF(){
+  if(ff) return Promise.resolve(ff);
+  return ffLoading ||= (async()=>{
+    status('Loading audio engine (first time only, about 30 MB)...',2);
+    const f=makeFF();
+    try{await Promise.race([f.call('load',{coreURL:FF_CORE+'ffmpeg-core.js',wasmURL:FF_CORE+'ffmpeg-core.wasm'}),new Promise((_,j)=>setTimeout(()=>j(new Error('Audio engine timed out')),120000))])}
+    catch(e){f.kill();ffLoading=null;throw e}
+    return ff=f;
+  })();
+}
+async function probeDuration(inPath){
+  const r=await ff.call('exec',{args:['-hide_banner','-i',inPath]});
+  const m=r.logs.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/), c=r.logs.match(/Audio:\s*(\w+)/), br=r.logs.match(/Audio:[^\n]*?(\d+) kb\/s/);
+  return {dur:m?(+m[1])*3600+(+m[2])*60+(+m[3]):0, codec:c?c[1]:'', kbps:br?+br[1]:0};
+}
+/* one cut at a time inside the engine; cutting overlaps with transcription of earlier pieces */
+let cutQueue=Promise.resolve();
+function cutChunk(j,i){
+  const run=async()=>{
+    const start=j.chunks[i], out='/c'+i;
+    if(j.copyFmt){
+      const ext=j.copyFmt==='mp3'?'.mp3':'.aac';
+      await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC),'-i',j.inPath,'-vn','-map','0:a:0','-c:a','copy','-f',j.copyFmt==='mp3'?'mp3':'adts','-y',out+ext]});
+      const u=await ff.call('read',{path:out+ext});
+      if(u&&u.length>2000&&u.length<14e6) return {u8:u,mime:j.copyFmt==='mp3'?'audio/mp3':'audio/aac'};
+      if(u&&u.length<=2000) return {u8:null};
+    }
+    await ff.call('exec',{args:['-hide_banner','-loglevel','error','-ss',String(start),'-t',String(CHUNK_SEC),'-i',j.inPath,'-vn','-ac','1','-ar','16000','-c:a','libmp3lame','-b:a','32k','-y',out+'.mp3']});
+    return {u8:await ff.call('read',{path:out+'.mp3'}),mime:'audio/mp3'};
+  };
+  const p=cutQueue.then(run,run);cutQueue=p.catch(()=>{});return p;
+}
+const b64 = u8 => new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(new Blob([u8]))});
+
+/* Gemini API with retry and model fallback */
+const key = () => $('key').value.trim();
+class ApiErr extends Error{constructor(m,code){super(m);this.code=code}}
+async function api(path,opts={}){
+  const r = await fetch(API+path,{...opts,signal:abort?.signal,headers:{'x-goog-api-key':key(),...(opts.headers||{})}});
+  if(r.ok) return r;
+  let m='';try{m=(await r.json()).error?.message||''}catch(e){}
+  throw new ApiErr(m||('HTTP '+r.status),r.status);
+}
+const busy = e => [429,500,502,503,504].includes(e.code) || /overload|high demand|unavailable|try again/i.test(e.message);
+function modelChain(){
+  const sel=$('model').value;
+  if(!$('autoFallback').checked) return [sel];
+  const known=[...$('model').options].map(o=>o.value);
+  return [sel,...FALLBACKS.filter(m=>m!==sel&&(known.includes(m)||FALLBACKS.includes(m)))].filter(m=>!deadModels.has(m)||m===sel);
+}
+function genConfig(model,json,fast){
+  const g={temperature:0.2,maxOutputTokens:65536,...(json?{responseMimeType:'application/json'}:{})};
+  if(!noThink.has(model)){
+    if(/2\.5/.test(model)) g.thinkingConfig={thinkingBudget:/pro/.test(model)?128:(fast?0:1024)};
+    else if(/gemini-(3|4|flash-latest|flash-lite-latest|pro-latest)/.test(model)) g.thinkingConfig={thinkingLevel:fast?'minimal':'low'};
+  }
+  return g;
+}
+async function readStream(r,onText){
+  const rd=r.body.getReader(),dec=new TextDecoder();let buf='',out='';
+  for(;;){
+    const {value,done}=await rd.read();if(done)break;
+    buf+=dec.decode(value,{stream:true});let k;
+    while((k=buf.indexOf('\n'))>=0){
+      const line=buf.slice(0,k).trim();buf=buf.slice(k+1);
+      if(!line.startsWith('data:'))continue;
+      try{const d=JSON.parse(line.slice(5));const t=(d.candidates?.[0]?.content?.parts||[]).map(p=>p.thought?'':(p.text||'')).join('');if(t){out+=t;onText&&onText(out)}}catch(e){}
+    }
+  }
+  if(!out) throw new ApiErr('Empty response',503);
+  return out;
+}
+async function generate(parts,json,label,onText){
+  let last;
+  for(let round=0;round<4;round++){
+    let again=false;
+    for(const model of modelChain()){
+      if(abort?.signal.aborted) throw new Error('cancelled');
+      try{
+        const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:genConfig(model,json,!onText)});
+        const m=encodeURIComponent(model), opt={method:'POST',headers:{'Content-Type':'application/json'},body};
+        if(onText) return await readStream(await api('/v1beta/models/'+m+':streamGenerateContent?alt=sse',opt),onText);
+        const d=await (await api('/v1beta/models/'+m+':generateContent',opt)).json();
+        const c=d.candidates?.[0];
+        if(!c?.content) throw new ApiErr('Empty response'+(d.promptFeedback?.blockReason?' (blocked: '+d.promptFeedback.blockReason+')':''),503);
+        return (c.content.parts||[]).map(p=>p.thought?'':(p.text||'')).join('');
+      }catch(e){
+        if(e.name==='AbortError'||e.message==='cancelled') throw new Error('cancelled');
+        last=e;
+        if(e.code===400&&/thinking/i.test(e.message)&&!noThink.has(model)){noThink.add(model);again=true;break}
+        if(e.code===404||(e.code===400&&/model/i.test(e.message))){deadModels.add(model);continue}
+        if(e.code===400||e.code===401||e.code===403) throw e;
+        if(!busy(e)&&!(e instanceof TypeError)) throw e;
+        status(label+': '+model+' is busy, trying '+($('autoFallback').checked?'another model':'again')+'...');
+      }
+    }
+    if(again){round--;continue}
+    const wait=[8,20,40,60][round];
+    for(let s=wait;s>0;s--){status(label+': models busy, retrying in '+s+' s...');await sleep(1000)}
+  }
+  throw new Error('Google\'s servers are still overloaded ('+(last?.message||'busy')+'). Press "Resume where it stopped" in a few minutes; finished parts are kept.');
+}
+$('loadModels').onclick=async()=>{
+  if(!key()) return status('Enter your API key first.',null,true);
+  try{
+    const d=await (await api('/v1beta/models?pageSize=200')).json();
+    const list=(d.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')&&/gemini/.test(m.name)&&!/tts|image|live|embedding|robotics|computer/.test(m.name));
+    const cur=$('model').value;$('model').innerHTML='';
+    list.forEach(m=>{const id=m.name.replace('models/','');$('model').add(new Option((m.displayName||id)+' ('+id+')',id))});
+    if([...$('model').options].some(o=>o.value===cur))$('model').value=cur;
+    store.set('lt_model',$('model').value);
+    status('Loaded '+list.length+' models.',null);
+  }catch(e){status(e.message,null,true)}
+};
+
+/* fallback path when the audio engine cannot load: Google File API (limit 2 GB) */
+async function uploadFile(f){
+  const mime=mimeOf(f);
+  const start=await api('/upload/v1beta/files',{method:'POST',headers:{'X-Goog-Upload-Protocol':'resumable','X-Goog-Upload-Command':'start','X-Goog-Upload-Header-Content-Length':String(f.size),'X-Goog-Upload-Header-Content-Type':mime,'Content-Type':'application/json'},body:JSON.stringify({file:{display_name:f.name}})});
+  const url=start.headers.get('x-goog-upload-url');
+  if(!url) throw new Error('Upload URL not returned');
+  const up=await fetch(url,{method:'POST',signal:abort?.signal,headers:{'X-Goog-Upload-Offset':'0','X-Goog-Upload-Command':'upload, finalize'},body:f});
+  if(!up.ok) throw new Error('Upload failed ('+up.status+')');
+  let info=(await up.json()).file;
+  while(info.state==='PROCESSING'){await sleep(3000);info=await (await api('/v1beta/'+info.name)).json()}
+  if(info.state==='FAILED') throw new Error('Google could not process this audio file.');
+  return {file_data:{mime_type:mime,file_uri:info.uri}};
+}
+
+function parseSegs(txt){
+  txt=txt.replace(/^```(?:json)?\s*|\s*```$/g,'').trim();
+  try{const v=JSON.parse(txt);return Array.isArray(v)?v:(v.segments||[])}catch(e){}
+  const i=txt.indexOf('['),cut=txt.lastIndexOf('}');
+  if(i>=0&&cut>i){try{return JSON.parse(txt.slice(i,cut+1)+']')}catch(e){}}
+  return [];
+}
+
+/* prompts */
+function transcriptPrompt(rangeNote){
+  const orig=$('keepOrig').checked, spk=$('speakers').checked;
+  return `You are an expert transcriber and translator for recordings that switch freely between English, French, Egyptian Arabic and Lebanese Arabic, often within one sentence. Medical and scientific terminology is common.
+
+Task: ${rangeNote} Translate it faithfully into English.
+
+Rules:
+- Cover every utterance. Do not summarise, skip, or merge distant parts.
+- Split into segments of one to three sentences, each with its start time as M:SS measured from the start of THIS audio clip.
+- "english": a faithful, natural English rendering. Keep technical terms, drug names, eponyms, numbers, units and doses exactly. Render French or Arabic technical terms in their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
+- ${orig?'"original": the verbatim wording in its spoken language and script. Arabic in Arabic script, French and English in Latin script, with code-switches kept as spoken.':'"original": empty string.'}
+- "lang": one of "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed".
+- ${spk?'"speaker": a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'"speaker": empty string.'}
+- If a word is unclear, give your best reading followed by [?]. Mark long inaudible stretches as [inaudible].
+- Ignore silence and background noise. If the clip has no speech, return an empty list.
+${$('ctx').value.trim()?'\nContext from the user (use it for names and terminology):\n'+$('ctx').value.trim()+'\n':''}
+Return only JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]}`;
+}
+const STYLES={
+  lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable, with timestamps), "Terminology" (term, meaning, and the original French or Arabic phrase if one was used), "Questions to verify" (unclear or [?] items, with timestamps).`,
+  meeting:`Produce formal meeting minutes. Sections: "Summary", "Attendees mentioned", "Discussion by topic", "Decisions", "Action items" (owner, task, deadline if stated), "Open questions" (with timestamps).`,
+  interview:`Produce a research interview summary. Sections: "Summary", "Participant background", "Main themes" (each with supporting points and short paraphrased evidence with timestamps), "Notable statements", "Follow-up questions".`,
+  general:`Produce clear, well-organised notes. Sections: "Summary", "Main points" (in the order discussed, with sub-points), "Details worth keeping", "Action items or follow-ups", "Unclear passages" (with timestamps).`
+};
+function notesPrompt(){
+  const t=segments.map(s=>`[${s.t}]${s.speaker?' '+s.speaker+':':''} ${s.english}`).join('\n');
+  return `Below is a timed English transcript, translated from a recording in mixed English, French and Arabic. ${STYLES[$('style').value]}
+
+Requirements: be precise and complete. Do not invent facts that are not in the transcript. Preserve every number, dose, value and name exactly. Cite timestamps in brackets like [12:34] for important points. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
+${$('ctx').value.trim()?'\nContext: '+$('ctx').value.trim()+'\n':''}
+TRANSCRIPT:
+${t}`;
+}
+
+/* main flow: split into 10-minute pieces, transcribe each, then write notes */
+async function prepareJob(){
+  let mode='split', inPath='', dur=duration, copyFmt='';
+  try{
+    await getFF();
+    const name='input.'+(extOf(file)||'bin');
+    await ff.call('mount',{file:new File([file],name,{type:file.type})});
+    inPath='/in/'+name;
+    status('Reading audio...',4);
+    const pr=await probeDuration(inPath);
+    dur=pr.dur||duration;
+    if(pr.codec==='mp3') copyFmt='mp3'; else if(pr.codec==='aac') copyFmt='aac';
+    if(pr.kbps>192) copyFmt='';
+  }catch(e){
+    if(abort?.signal.aborted) throw e;
+    console.warn('Audio engine unavailable:',e);
+    mode='upload';
+  }
+  if(mode==='upload'&&file.size>2*1024**3) throw new Error('The audio engine could not load, and files over 2 GB need it. Check your internet connection and try again.');
+  if(!(dur>0)) dur=6*3600; /* unknown length: plan up to 6 hours, empty pieces are skipped */
+  const chunks=[];
+  if(mode==='upload'&&dur<=CHUNK_SEC*1.2) chunks.push(0);
+  else for(let s=0;s<dur;s+=CHUNK_SEC)chunks.push(s);
+  return {mode,inPath,dur,chunks,copyFmt,results:{},media:null,known:dur!==6*3600};
+}
+async function processJob(){
+  const j=job, total=j.chunks.length, t0=performance.now();
+  if(j.mode==='upload'&&!j.media){status('Uploading audio to Google...',5);j.media=await uploadFile(file)}
+  const todo=j.chunks.map((_,i)=>i).filter(i=>!(i in j.results));
+  let active=0, failed=null, stopAt=Infinity;
+  const done=()=>Object.keys(j.results).length;
+  const show=()=>status(`Transcribing: ${done()} of ${j.known?total:'?'} parts done, ${active} in progress (${Math.round((performance.now()-t0)/1000)} s)`,8+82*done()/total);
+  const timer=setInterval(show,1000);
+  async function one(i){
+    const a=j.chunks[i], b=Math.min(j.dur,a+CHUNK_SEC), label='Part '+(i+1);
+    let parts, offset=0;
+    if(j.mode==='split'){
+      const c=await cutChunk(j,i);
+      if(!c.u8||c.u8.length<2000){j.results[i]=[];stopAt=Math.min(stopAt,i);return}
+      parts=[{inline_data:{mime_type:c.mime,data:await b64(c.u8)}},{text:transcriptPrompt('Transcribe this entire audio clip.')}];
+      offset=a;
+    }else{
+      const range=total>1?`Transcribe ONLY the portion of the audio from ${fmt(a)} to ${fmt(b)}. Give start times measured from the start of the whole file.`:'Transcribe the entire audio.';
+      parts=[j.media,{text:transcriptPrompt(range)}];
+    }
+    active++;show();
+    try{
+      const txt=await generate(parts,true,label);
+      let got=parseSegs(txt).filter(s=>s&&(s.english||s.original)).map(s=>({...s,t:fmt(toSec(s.t)+offset)}));
+      if(j.mode==='upload'&&total>1) got=got.filter(s=>toSec(s.t)>=a-5&&toSec(s.t)<b+5);
+      j.results[i]=got;
+      segments=Object.keys(j.results).sort((x,y)=>x-y).flatMap(k=>j.results[k]);
+      renderSegs();save();
+    }finally{active--}
+  }
+  const workers=Array.from({length:Math.min(+$('parallel').value||4,todo.length)},async()=>{
+    while(todo.length&&!failed){
+      const i=todo.shift();
+      if(i>stopAt){j.results[i]=[];continue}
+      try{await one(i)}catch(e){if(e.message==='cancelled'){failed=e;break}failed=failed||e;todo.unshift(i);break}
+    }
+  });
+  try{await Promise.all(workers)}finally{clearInterval(timer)}
+  if(failed) throw failed;
+  if(!segments.length) throw new Error('No speech was transcribed. Try the Pro model or check the file.');
+  const tTrans=Math.round((performance.now()-t0)/1000);
+  await makeNotes();
+  const audioLen=j.known?j.dur:toSec(segments.at(-1).t);
+  status(`Done in ${Math.round((performance.now()-t0)/1000)} s (transcript ${tTrans} s) for ${fmt(audioLen)} of audio. ${segments.length} segments.`,100);
+  save(); job=null;
+}
+async function start(resume){
+  if(!key()) return status('Enter your Gemini API key first.',null,true);
+  if(!file) return;
+  abort=new AbortController();
+  $('go').disabled=true;$('resume').hidden=true;$('cancel').hidden=false;
+  try{
+    if(!resume||!job){segments=[];notesMd='';renderSegs();job=await prepareJob()}
+    await processJob();
+  }catch(e){
+    const cancelled=abort?.signal.aborted||e.message==='cancelled';
+    status(cancelled?'Stopped. Finished parts are kept.':e.message,null,true);
+    if(job) $('resume').hidden=false;
+  }finally{$('go').disabled=!file;$('cancel').hidden=true;abort=null}
+}
+async function makeNotes(){
+  status('Writing structured notes (they appear as they are written)...',92);
+  $('notes').innerHTML='';let pending=false;
+  notesMd=(await generate([{text:notesPrompt()}],false,'Notes',txt=>{notesMd=txt;if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}})).trim();
+  renderNotes();
+}
+$('go').onclick=()=>start(false);
+$('resume').onclick=()=>start(true);
+$('cancel').onclick=()=>abort?.abort();
+$('regen').onclick=async()=>{
+  if(!segments.length||abort) return;
+  abort=new AbortController();
+  try{await makeNotes();status('Notes regenerated.',100);save()}catch(e){status(e.message,null,true)}finally{abort=null}
+};
+
+/* rendering */
+const LANG={en:'English',fr:'French','ar-lb':'Lebanese Arabic','ar-eg':'Egyptian Arabic',ar:'Arabic',mixed:'Mixed'};
+const mark = s => esc(s).replace(/([^\s]+)\s?\[\?\]/g,'<span class="uncertain" title="Uncertain">$1 [?]</span>');
+function renderSegs(){
+  $('results').style.display='block';
+  $('segs').innerHTML=segments.length?segments.map((s,i)=>{
+    const rtl=/[؀-ۿ]/.test(s.original||'');
+    return `<div class="seg"><button class="t" data-i="${i}" aria-label="Play from ${esc(s.t)}">${esc(s.t)}</button><div>
+      <div class="who">${s.speaker?'<span>'+esc(s.speaker)+'</span>':''}${s.lang?'<span class="lang">'+esc(LANG[s.lang]||s.lang)+'</span>':''}</div>
+      <div>${mark(s.english)}</div>
+      ${$('keepOrig').checked&&s.original&&s.lang!=='en'?`<div class="orig" dir="${rtl?'rtl':'auto'}">${esc(s.original)}</div>`:''}
+    </div></div>`}).join(''):'<p class="empty">Transcript will appear here, part by part.</p>';
+  if(!notesMd)$('notes').innerHTML='<p class="empty">Notes will appear after the transcript is complete.</p>';
+}
+function renderNotes(){
+  const html=window.marked?marked.parse(notesMd):'<pre>'+esc(notesMd)+'</pre>';
+  $('notes').innerHTML=window.DOMPurify?DOMPurify.sanitize(html):html;
+  const h=notesMd.match(/^#\s+(.+)/m);$('resTitle').textContent=h?h[1]:'Results';
+}
+$('segs').onclick=e=>{const b=e.target.closest('.t');if(!b)return;const p=$('player');if(!p.src)return;p.currentTime=toSec(segments[b.dataset.i].t);p.play().catch(()=>{})};
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===t));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id===t.dataset.v))});
+
+/* export */
+const transText = () => segments.map(s=>`[${s.t}]${s.speaker?' '+s.speaker:''}${s.lang?' ('+(LANG[s.lang]||s.lang)+')':''}: ${s.english}${$('keepOrig').checked&&s.original&&s.lang!=='en'?'\n    Original: '+s.original:''}`).join('\n');
+const hasAr = s => /[؀-ۿ]/.test(s||'');
+const notesHtml = () => {const h=window.marked?marked.parse(notesMd):'<pre>'+esc(notesMd)+'</pre>';return window.DOMPurify?DOMPurify.sanitize(h):h};
+const transHtml = () => segments.map(s=>`<p><b>[${esc(s.t)}]</b>${s.speaker?' '+esc(s.speaker):''}${s.lang?' <i>('+esc(LANG[s.lang]||s.lang)+')</i>':''}: ${esc(s.english)}${$('keepOrig').checked&&s.original&&s.lang!=='en'?`<span dir="${hasAr(s.original)?'rtl':'auto'}" style="color:#5b636b;display:block">${esc(s.original)}</span>`:''}</p>`).join('');
+const flash = (btn,msg) => {const o=btn.dataset.label||(btn.dataset.label=btn.textContent);btn.textContent=msg;setTimeout(()=>btn.textContent=o,1800)};
+
+/* copy: tries every method the browser allows, then falls back to a box you can copy from by hand */
+async function copyOut(text,html,btn){
+  if(!text) return status('Nothing to copy yet.',null,true);
+  try{if(window.ClipboardItem&&navigator.clipboard?.write){await navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob([text],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})})]);return flash(btn,'Copied')}}catch(e){}
+  try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return flash(btn,'Copied')}}catch(e){}
+  try{
+    const d=document.createElement('div');d.innerHTML=html;d.style.cssText='position:fixed;left:-9999px;top:0;white-space:pre-wrap';document.body.appendChild(d);
+    const r=document.createRange();r.selectNodeContents(d);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
+    const ok=document.execCommand('copy');sel.removeAllRanges();d.remove();
+    if(ok) return flash(btn,'Copied');
+  }catch(e){}
+  $('copyArea').value=text;$('copyBox').hidden=false;$('copyArea').focus();$('copyArea').select();
+}
+$('copyClose').onclick=()=>{$('copyBox').hidden=true};
+$('copySelect').onclick=()=>{$('copyArea').focus();$('copyArea').setSelectionRange(0,$('copyArea').value.length);try{document.execCommand('copy')&&flash($('copySelect'),'Copied')}catch(e){}};
+
+/* downloads */
+const saveBlob = (name,blob) => {const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)};
+const dl = (name,txt) => saveBlob(name,new Blob([txt],{type:'text/plain;charset=utf-8'}));
+const base = () => (file?.name||JSON.parse(store.get('lt_last')||'{}').name||'recording').replace(/\.[^.]+$/,'');
+const libs = {};
+const loadScript = src => libs[src] ||= new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>{delete libs[src];rej(new Error('Could not load the export tool. Check your internet connection and try again.'))};document.head.appendChild(s)});
+const FONTS = {times:{word:'Times New Roman',web:'Tinos',serif:1},calibri:{word:'Calibri',web:'Carlito'},arial:{word:'Arial',web:'Arimo'},georgia:{word:'Georgia',web:'Gelasio',serif:1}};
+const font = () => FONTS[$('docFont').value]||FONTS.times;
+const docTitle = () => (notesMd.match(/^#\s+(.+)/m)||[])[1]||base();
+
+
+/* the PDF library cannot lay out Arabic correctly, so each Arabic run is drawn by the browser into an image */
+const AR_RUN=/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+(?:[\s\u060C\u061F\u061B]+[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+)*/g;
+function rasterArabic(root){
+  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes=[];
+  while(w.nextNode())if(hasAr(w.currentNode.nodeValue))nodes.push(w.currentNode);
+  for(const n of nodes){
+    const cs=getComputedStyle(n.parentElement),fs=parseFloat(cs.fontSize)||15,S=3;
+    const fontStr=`${cs.fontStyle} ${cs.fontWeight} ${fs}px 'Noto Naskh Arabic', ${cs.fontFamily}`;
+    const frag=document.createDocumentFragment();let last=0;const txt=n.nodeValue;
+    if(n.parentElement.closest('[dir]')?.dir==='rtl'){
+      /* right-to-left line with mixed scripts: wrap it into lines and draw each line whole */
+      const x=document.createElement('canvas').getContext('2d');x.font=fontStr;
+      const maxW=Math.max(200,n.parentElement.clientWidth||600),lines=[];let cur='';
+      for(const wd of txt.trim().split(/\s+/)){const t=cur?cur+' '+wd:wd;if(x.measureText(t).width>maxW&&cur){lines.push(cur);cur=wd}else cur=t}
+      if(cur)lines.push(cur);
+      for(const ln of lines){
+        const wd=Math.min(maxW,Math.ceil(x.measureText(ln).width)+2),ht=Math.ceil(fs*1.7),c=document.createElement('canvas');
+        c.width=wd*S;c.height=ht*S;const g=c.getContext('2d');g.scale(S,S);g.font=fontStr;g.fillStyle=cs.color;g.direction='rtl';g.textAlign='right';g.textBaseline='middle';g.fillText(ln,wd-1,ht/2);
+        const img=new Image();img.src=c.toDataURL('image/png');img.alt=ln;img.style.cssText=`width:${wd}px;height:${ht}px;display:block;margin-inline-start:0`;
+        frag.appendChild(img);
+      }
+      n.parentNode.replaceChild(frag,n);continue;
+    }
+    for(const m of txt.matchAll(AR_RUN)){
+      if(m.index>last)frag.appendChild(document.createTextNode(txt.slice(last,m.index)));
+      const c=document.createElement('canvas'),x=c.getContext('2d');x.font=fontStr;
+      const wd=Math.ceil(x.measureText(m[0]).width)+2,ht=Math.ceil(fs*1.7);
+      c.width=wd*S;c.height=ht*S;const g=c.getContext('2d');g.scale(S,S);g.font=fontStr;g.fillStyle=cs.color;g.direction='rtl';g.textAlign='right';g.textBaseline='middle';g.fillText(m[0],wd-1,ht/2);
+      const img=new Image();img.src=c.toDataURL('image/png');img.alt=m[0];img.style.cssText=`width:${wd}px;height:${ht}px;vertical-align:middle;display:inline`;
+      frag.appendChild(img);last=m.index+m[0].length;
+    }
+    if(last<txt.length)frag.appendChild(document.createTextNode(txt.slice(last)));
+    n.parentNode.replaceChild(frag,n);
+  }
+}
+async function downloadPdf(btn){
+  if(!notesMd) return status('Generate the notes first.',null,true);
+  flash(btn,'Preparing PDF...');
+  try{
+    await loadScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
+    const f=font(), fam=`'${f.web}','Noto Naskh Arabic',${f.serif?'serif':'sans-serif'}`;
+    await Promise.all([document.fonts.load(`16px '${f.web}'`),document.fonts.load(`bold 16px '${f.web}'`),document.fonts.load(`16px 'Noto Naskh Arabic'`)]).catch(()=>{});
+    const el=document.createElement('div');
+    el.className='pdfdoc';el.style.fontFamily=fam;
+    el.innerHTML=notesHtml()+($('incTrans').checked&&segments.length?'<h2 class="newpage">Full transcript</h2>'+transHtml():'');
+    el.querySelectorAll('p,li,td,th').forEach(n=>{if(hasAr(n.textContent)&&!/[a-z]{3}/i.test(n.textContent))n.dir='rtl'});
+    const holder=document.createElement('div');holder.style.cssText='position:absolute;left:0;top:0;width:0;height:0;overflow:hidden';holder.appendChild(el);document.body.appendChild(holder);rasterArabic(el);
+    const y=scrollY;scrollTo(0,0);
+    try{await html2pdf().set({margin:[16,16,18,16],filename:base()+' - notes.pdf',image:{type:'jpeg',quality:0.96},html2canvas:{scale:2,backgroundColor:'#ffffff',scrollX:0,scrollY:0},jsPDF:{unit:'mm',format:'a4',orientation:'portrait'},pagebreak:{mode:['css','legacy'],before:'.newpage',avoid:['tr','li','p','h2','h3','blockquote']}}).from(el).save()}
+    finally{holder.remove();scrollTo(0,y)}
+    flash(btn,'PDF downloaded');
+  }catch(e){status(e.message,null,true);flash(btn,'Download PDF')}
+}
+
+async function downloadWord(btn){
+  if(!notesMd) return status('Generate the notes first.',null,true);
+  flash(btn,'Preparing Word file...');
+  try{
+    await loadScript('https://cdn.jsdelivr.net/npm/docx@9.5.1/dist/index.iife.js');
+    const D=window.docx, F=font().word;
+    let listInst=0;
+    const runs=(toks,st={})=>{
+      const out=[];
+      for(const t of toks||[]){
+        if(t.type==='strong') out.push(...runs(t.tokens,{...st,bold:true}));
+        else if(t.type==='em') out.push(...runs(t.tokens,{...st,italics:true}));
+        else if(t.type==='del') out.push(...runs(t.tokens,{...st,strike:true}));
+        else if(t.type==='codespan') out.push(new D.TextRun({text:unesc(t.text),font:'Consolas',...st}));
+        else if(t.type==='br') out.push(new D.TextRun({break:1}));
+        else if(t.type==='link') out.push(...runs(t.tokens,{...st,color:'0B5D63',underline:{}}));
+        else if(t.tokens) out.push(...runs(t.tokens,st));
+        else {const tx=unesc(t.text??t.raw??'');if(tx)out.push(new D.TextRun({text:tx,rightToLeft:hasAr(tx)&&!/[a-z]{3}/i.test(tx),...st}))}
+      }
+      return out;
+    };
+    const unesc=s=>String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
+    const para=(children,opt={})=>new D.Paragraph({children,spacing:{after:120},bidirectional:children.some(r=>r?.options?.rightToLeft),...opt});
+    const H=[D.HeadingLevel.HEADING_1,D.HeadingLevel.HEADING_1,D.HeadingLevel.HEADING_2,D.HeadingLevel.HEADING_3,D.HeadingLevel.HEADING_4,D.HeadingLevel.HEADING_5,D.HeadingLevel.HEADING_6];
+    const border={style:D.BorderStyle.SINGLE,size:4,color:'BFC5CA'};
+    const block=(toks,level=0)=>{
+      const out=[];
+      for(const t of toks){
+        if(t.type==='heading') out.push(new D.Paragraph({heading:H[t.depth],children:runs(t.tokens)}));
+        else if(t.type==='paragraph') out.push(para(runs(t.tokens)));
+        else if(t.type==='text') out.push(para(runs(t.tokens||[t])));
+        else if(t.type==='blockquote') out.push(...block(t.tokens).map(p=>p),);
+        else if(t.type==='code') out.push(...t.text.split('\n').map(l=>para([new D.TextRun({text:l,font:'Consolas',size:20})],{spacing:{after:0}})));
+        else if(t.type==='hr') out.push(new D.Paragraph({border:{bottom:border},children:[]}));
+        else if(t.type==='list'){
+          const inst=++listInst;
+          for(const it of t.items){
+            const inner=it.tokens||[];
+            const first=inner[0], rest=inner.slice(1);
+            const kids=first&&(first.type==='text'||first.type==='paragraph')?runs(first.tokens||[first]):[];
+            out.push(new D.Paragraph({children:kids,spacing:{after:60},...(t.ordered?{numbering:{reference:'num',level:Math.min(level,3),instance:inst}}:{bullet:{level:Math.min(level,3)}})}));
+            out.push(...block(first&&kids.length?rest:inner,level+1));
+          }
+        }
+        else if(t.type==='table'){
+          const cell=(c,hd)=>new D.TableCell({children:[new D.Paragraph({children:runs(c.tokens,hd?{bold:true}:{})})],margins:{top:60,bottom:60,left:100,right:100},shading:hd?{fill:'E6F0F0',type:D.ShadingType.CLEAR,color:'auto'}:undefined});
+          out.push(new D.Table({width:{size:100,type:D.WidthType.PERCENTAGE},borders:{top:border,bottom:border,left:border,right:border,insideHorizontal:border,insideVertical:border},rows:[new D.TableRow({tableHeader:true,children:t.header.map(c=>cell(c,true))}),...t.rows.map(r=>new D.TableRow({children:r.map(c=>cell(c,false))}))]}));
+          out.push(para([]));
+        }
+      }
+      return out;
+    };
+    const children=block(marked.lexer(notesMd));
+    if($('incTrans').checked&&segments.length){
+      children.push(new D.Paragraph({heading:D.HeadingLevel.HEADING_1,pageBreakBefore:true,children:[new D.TextRun('Full transcript')]}));
+      for(const s of segments){
+        children.push(para([new D.TextRun({text:`[${s.t}] `,bold:true}),new D.TextRun({text:`${s.speaker?s.speaker+' ':''}${s.lang?'('+(LANG[s.lang]||s.lang)+')':''}: `,italics:true}),new D.TextRun(s.english||'')],{spacing:{after:s.original&&$('keepOrig').checked&&s.lang!=='en'?0:120}}));
+        if($('keepOrig').checked&&s.original&&s.lang!=='en'){const ar=hasAr(s.original);children.push(new D.Paragraph({bidirectional:ar,spacing:{after:120},children:[new D.TextRun({text:s.original,color:'5B636B',rightToLeft:ar})]}))}
+      }
+    }
+    const lvl=n=>[0,1,2,3].map(l=>({level:l,format:D.LevelFormat.DECIMAL,text:`%${l+1}.`,alignment:D.AlignmentType.START,style:{paragraph:{indent:{left:720*(l+1),hanging:360}}}}));
+    const doc=new D.Document({
+      creator:'Lecture Transcriber',title:docTitle(),
+      styles:{default:{document:{run:{font:F,size:23},paragraph:{spacing:{line:300}}},
+        heading1:{run:{font:F,size:36,bold:true,color:'14161A'},paragraph:{spacing:{before:240,after:160}}},
+        heading2:{run:{font:F,size:29,bold:true,color:'0B5D63'},paragraph:{spacing:{before:280,after:120}}},
+        heading3:{run:{font:F,size:25,bold:true,color:'14161A'},paragraph:{spacing:{before:200,after:100}}},
+        heading4:{run:{font:F,size:23,bold:true,italics:true},paragraph:{spacing:{before:160,after:80}}}}},
+      numbering:{config:[{reference:'num',levels:lvl()}]},
+      sections:[{properties:{page:{margin:{top:1134,bottom:1134,left:1134,right:1134}}},children}]
+    });
+    saveBlob(base()+' - notes.docx',await D.Packer.toBlob(doc));
+    flash(btn,'Word file downloaded');
+  }catch(e){console.error(e);status('Word export failed: '+e.message,null,true);flash(btn,'Download Word')}
+}
+
+$('copyNotes').onclick=e=>copyOut(notesMd,notesHtml(),e.target);
+$('copyTrans').onclick=e=>copyOut(transText(),transHtml(),e.target);
+$('dlPdf').onclick=e=>downloadPdf(e.target);
+$('dlDocx').onclick=e=>downloadWord(e.target);
+$('dlMd').onclick=()=>dl(base()+' - notes.md',notesMd+($('incTrans').checked?'\n\n---\n\n## Full transcript\n\n'+transText().replace(/\n/g,'  \n'):''));
+$('dlTxt').onclick=()=>dl(base()+' - transcript.txt',transText());
+['docFont','incTrans'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='incTrans')$(id).checked=v==='1';else $(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,id==='incTrans'?($(id).checked?'1':'0'):$(id).value))});
+
+/* remember last result */
+function save(){store.set('lt_last',JSON.stringify({segments,notesMd,name:file?.name}))}
+try{const l=JSON.parse(store.get('lt_last')||'null');if(l&&l.segments?.length){segments=l.segments;notesMd=l.notesMd||'';renderSegs();if(notesMd)renderNotes();$('fileMeta').textContent='Last result: '+(l.name||'')}}catch(e){}
+}
+</script>
+</body>
+</html>
