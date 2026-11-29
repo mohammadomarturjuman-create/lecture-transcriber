@@ -174,7 +174,7 @@ footer{font-size:13px;color:var(--mute)}
         <option value="arial">Arial</option>
         <option value="georgia">Georgia</option>
       </select>
-      <label class="check" style="margin:0"><input id="incTrans" type="checkbox"> Include the full transcript</label>
+      <label class="check" style="margin:0"><input id="incTrans" type="checkbox"> Include the full transcript in Word and .md (the PDF always contains the notes only)</label>
     </div>
     <div class="tools">
       <button class="primary" id="dlPdf" type="button">Download PDF</button>
@@ -582,58 +582,202 @@ const font = () => FONTS[$('docFont').value]||FONTS.times;
 const docTitle = () => (notesMd.match(/^#\s+(.+)/m)||[])[1]||base();
 
 
-/* the PDF library cannot lay out Arabic correctly, so each Arabic run is drawn by the browser into an image */
-const AR_RUN=/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+(?:[\s\u060C\u061F\u061B]+[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+)*/g;
-function rasterArabic(root){
-  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),nodes=[];
-  while(w.nextNode())if(hasAr(w.currentNode.nodeValue))nodes.push(w.currentNode);
-  for(const n of nodes){
-    const cs=getComputedStyle(n.parentElement),fs=parseFloat(cs.fontSize)||15,S=3;
-    const fontStr=`${cs.fontStyle} ${cs.fontWeight} ${fs}px 'Noto Naskh Arabic', ${cs.fontFamily}`;
-    const frag=document.createDocumentFragment();let last=0;const txt=n.nodeValue;
-    if(n.parentElement.closest('[dir]')?.dir==='rtl'){
-      /* right-to-left line with mixed scripts: wrap it into lines and draw each line whole */
-      const x=document.createElement('canvas').getContext('2d');x.font=fontStr;
-      const maxW=Math.max(200,n.parentElement.clientWidth||600),lines=[];let cur='';
-      for(const wd of txt.trim().split(/\s+/)){const t=cur?cur+' '+wd:wd;if(x.measureText(t).width>maxW&&cur){lines.push(cur);cur=wd}else cur=t}
-      if(cur)lines.push(cur);
-      for(const ln of lines){
-        const wd=Math.min(maxW,Math.ceil(x.measureText(ln).width)+2),ht=Math.ceil(fs*1.7),c=document.createElement('canvas');
-        c.width=wd*S;c.height=ht*S;const g=c.getContext('2d');g.scale(S,S);g.font=fontStr;g.fillStyle=cs.color;g.direction='rtl';g.textAlign='right';g.textBaseline='middle';g.fillText(ln,wd-1,ht/2);
-        const img=new Image();img.src=c.toDataURL('image/png');img.alt=ln;img.style.cssText=`width:${wd}px;height:${ht}px;display:block;margin-inline-start:0`;
-        frag.appendChild(img);
-      }
-      n.parentNode.replaceChild(frag,n);continue;
-    }
-    for(const m of txt.matchAll(AR_RUN)){
-      if(m.index>last)frag.appendChild(document.createTextNode(txt.slice(last,m.index)));
-      const c=document.createElement('canvas'),x=c.getContext('2d');x.font=fontStr;
-      const wd=Math.ceil(x.measureText(m[0]).width)+2,ht=Math.ceil(fs*1.7);
-      c.width=wd*S;c.height=ht*S;const g=c.getContext('2d');g.scale(S,S);g.font=fontStr;g.fillStyle=cs.color;g.direction='rtl';g.textAlign='right';g.textBaseline='middle';g.fillText(m[0],wd-1,ht/2);
-      const img=new Image();img.src=c.toDataURL('image/png');img.alt=m[0];img.style.cssText=`width:${wd}px;height:${ht}px;vertical-align:middle;display:inline`;
-      frag.appendChild(img);last=m.index+m[0].length;
-    }
-    if(last<txt.length)frag.appendChild(document.createTextNode(txt.slice(last)));
-    n.parentNode.replaceChild(frag,n);
+/* text-based PDF: real, selectable text with embedded fonts (Latin and Arabic) */
+const FONT_CDN='https://cdn.jsdelivr.net/npm/@expo-google-fonts/';
+const PDF_FONTS={
+  times:{pkg:'tinos@0.4.2',r:'400Regular/Tinos_400Regular.ttf',b:'700Bold/Tinos_700Bold.ttf',i:'400Regular_Italic/Tinos_400Regular_Italic.ttf',bi:'700Bold_Italic/Tinos_700Bold_Italic.ttf'},
+  calibri:{pkg:'carlito@0.4.1',r:'400Regular/Carlito_400Regular.ttf',b:'700Bold/Carlito_700Bold.ttf',i:'400Regular_Italic/Carlito_400Regular_Italic.ttf',bi:'700Bold_Italic/Carlito_700Bold_Italic.ttf'},
+  arial:{pkg:'arimo@0.4.3',r:'400Regular/Arimo_400Regular.ttf',b:'700Bold/Arimo_700Bold.ttf',i:'400Regular_Italic/Arimo_400Regular_Italic.ttf',bi:'700Bold_Italic/Arimo_700Bold_Italic.ttf'},
+  georgia:{pkg:'gelasio@0.4.1',r:'400Regular/Gelasio_400Regular.ttf',b:'700Bold/Gelasio_700Bold.ttf',i:'400Regular_Italic/Gelasio_400Regular_Italic.ttf',bi:'700Bold_Italic/Gelasio_700Bold_Italic.ttf'}
+};
+const AR_FONT={pkg:'noto-naskh-arabic@0.4.5',r:'400Regular/NotoNaskhArabic_400Regular.ttf',b:'700Bold/NotoNaskhArabic_700Bold.ttf'};
+const fontCache={};
+const getFont=async url=>fontCache[url]||=fetch(url).then(r=>{if(!r.ok)throw new Error('Could not download the PDF font. Check your internet connection.');return r.arrayBuffer()});
+const AR_CH=/[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/;
+const LT_CH=/[A-Za-z0-9À-ɏ]/;
+
+
+/* Arabic shaping into connected presentation forms (the PDF library cannot place the font's separate dot marks) */
+const AR_FORMS={0x621:[0xFE80],0x622:[0xFE81,0xFE82],0x623:[0xFE83,0xFE84],0x624:[0xFE85,0xFE86],0x625:[0xFE87,0xFE88],0x626:[0xFE89,0xFE8A,0xFE8B,0xFE8C],0x627:[0xFE8D,0xFE8E],0x628:[0xFE8F,0xFE90,0xFE91,0xFE92],0x629:[0xFE93,0xFE94],0x62A:[0xFE95,0xFE96,0xFE97,0xFE98],0x62B:[0xFE99,0xFE9A,0xFE9B,0xFE9C],0x62C:[0xFE9D,0xFE9E,0xFE9F,0xFEA0],0x62D:[0xFEA1,0xFEA2,0xFEA3,0xFEA4],0x62E:[0xFEA5,0xFEA6,0xFEA7,0xFEA8],0x62F:[0xFEA9,0xFEAA],0x630:[0xFEAB,0xFEAC],0x631:[0xFEAD,0xFEAE],0x632:[0xFEAF,0xFEB0],0x633:[0xFEB1,0xFEB2,0xFEB3,0xFEB4],0x634:[0xFEB5,0xFEB6,0xFEB7,0xFEB8],0x635:[0xFEB9,0xFEBA,0xFEBB,0xFEBC],0x636:[0xFEBD,0xFEBE,0xFEBF,0xFEC0],0x637:[0xFEC1,0xFEC2,0xFEC3,0xFEC4],0x638:[0xFEC5,0xFEC6,0xFEC7,0xFEC8],0x639:[0xFEC9,0xFECA,0xFECB,0xFECC],0x63A:[0xFECD,0xFECE,0xFECF,0xFED0],0x641:[0xFED1,0xFED2,0xFED3,0xFED4],0x642:[0xFED5,0xFED6,0xFED7,0xFED8],0x643:[0xFED9,0xFEDA,0xFEDB,0xFEDC],0x644:[0xFEDD,0xFEDE,0xFEDF,0xFEE0],0x645:[0xFEE1,0xFEE2,0xFEE3,0xFEE4],0x646:[0xFEE5,0xFEE6,0xFEE7,0xFEE8],0x647:[0xFEE9,0xFEEA,0xFEEB,0xFEEC],0x648:[0xFEED,0xFEEE],0x649:[0xFEEF,0xFEF0],0x64A:[0xFEF1,0xFEF2,0xFEF3,0xFEF4],0x67E:[0xFB56,0xFB57,0xFB58,0xFB59],0x686:[0xFB7A,0xFB7B,0xFB7C,0xFB7D],0x6A4:[0xFB6A,0xFB6B,0xFB6C,0xFB6D],0x6AF:[0xFB92,0xFB93,0xFB94,0xFB95],0x6A9:[0xFB8E,0xFB8F,0xFB90,0xFB91],0x6CC:[0xFBFC,0xFBFD,0xFBFE,0xFBFF]};
+const LAM_ALEF={0x622:[0xFEF5,0xFEF6],0x623:[0xFEF7,0xFEF8],0x625:[0xFEF9,0xFEFA],0x627:[0xFEFB,0xFEFC]};
+function shapeAr(s,has){
+  const cs=[...s.replace(/[ً-ٰٟۖ-ۭ]/g,'')].map(c=>c.codePointAt(0));
+  const dual=c=>c===0x640||(AR_FORMS[c]&&AR_FORMS[c].length===4);
+  const joins=c=>c===0x640||(AR_FORMS[c]&&AR_FORMS[c].length>1);
+  const ok=u=>!has||has(u);
+  let out='';
+  for(let k=0;k<cs.length;k++){
+    const c=cs[k],prev=k>0&&dual(cs[k-1]);
+    if(c===0x644&&LAM_ALEF[cs[k+1]]){const u=LAM_ALEF[cs[k+1]][prev?1:0];if(ok(u)){out+=String.fromCodePoint(u);k++;continue}}
+    const f=AR_FORMS[c];
+    if(!f){out+=String.fromCodePoint(c);continue}
+    const next=k+1<cs.length&&joins(cs[k+1]);
+    let u=f[0];
+    if(f.length===4)u=prev&&next?f[3]:prev?f[1]:next?f[2]:f[0];
+    else if(f.length===2)u=prev?f[1]:f[0];
+    out+=String.fromCodePoint(ok(u)?u:c);
   }
+  return out;
+}
+async function buildPdf(){
+  await Promise.all([loadScript('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'),loadScript('https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js')]);
+  const {PDFDocument,rgb,StandardFonts}=PDFLib;
+  const doc=await PDFDocument.create();doc.registerFontkit(window.fontkit);
+  const fd=PDF_FONTS[$('docFont').value]||PDF_FONTS.times;
+  const [r,b,i,bi,ar,arb]=await Promise.all([fd.r,fd.b,fd.i,fd.bi].map(f=>getFont(FONT_CDN+fd.pkg+'/'+f)).concat([AR_FONT.r,AR_FONT.b].map(f=>getFont(FONT_CDN+AR_FONT.pkg+'/'+f))));
+  const F={r:await doc.embedFont(r),b:await doc.embedFont(b),i:await doc.embedFont(i),bi:await doc.embedFont(bi),ar:await doc.embedFont(ar,{subset:false}),arb:await doc.embedFont(arb,{subset:false}),mono:await doc.embedFont(StandardFonts.Courier)};
+  const INK=rgb(.08,.086,.1),TEAL=rgb(.043,.365,.388),GREY=rgb(.36,.39,.42),RULE=rgb(.8,.83,.85),SHADE=rgb(.9,.94,.94);
+  const PW=595.28,PH=841.89,M=56,W=PW-2*M;
+  let page,y;
+  const newPage=()=>{page=doc.addPage([PW,PH]);y=PH-M};
+  const ensure=h=>{if(y-h<M+18)newPage()};
+  newPage();
+
+  /* inline markdown to styled words */
+  const flat=(toks,st={})=>{const out=[];for(const t of toks||[]){
+    if(t.type==='strong')out.push(...flat(t.tokens,{...st,b:1}));
+    else if(t.type==='em')out.push(...flat(t.tokens,{...st,i:1}));
+    else if(t.type==='codespan')out.push({text:unesc(t.text),...st,code:1});
+    else if(t.type==='br')out.push({text:'\n',...st});
+    else if(t.tokens)out.push(...flat(t.tokens,st));
+    else out.push({text:unesc(t.text??t.raw??''),...st});
+  }return out};
+  const unesc=s=>String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
+  const fontFor=p=>p.code?F.mono:p.ar?(p.b?F.arb:F.ar):p.b&&p.i?F.bi:p.b?F.b:p.i?F.i:F.r;
+  const clean=s=>s.replace(/[​-‏‪-‮⁦-⁩﻿]/g,'').replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/…/g,'...').replace(/[–—]/g,'-').replace(/ /g,' ');
+  const safe=(f,s)=>{try{f.encodeText(s);return s}catch(e){return [...s].map(c=>{try{f.encodeText(c);return c}catch(_){return '?'}}).join('')}};
+  const words=spans=>{const out=[];for(const s of spans){
+    const tx=clean(s.text);
+    for(const part of tx.split(/(\n|[ \t]+)/)){
+      if(!part)continue;
+      if(part==='\n'){out.push({br:1});continue}
+      if(/^[ \t]+$/.test(part)){out.push({sp:1,...s,text:' '});continue}
+      for(const seg of part.split(/([؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿ً-ٟ]+)/)){
+        if(!seg)continue;
+        const isAr=AR_CH.test(seg)&&!s.code;
+        out.push({...s,text:isAr?shapeAr(seg,hasAr):seg,ar:isAr,glue:1});
+      }
+      out[out.length-1].glue=0;
+    }
+  }return out};
+  const hasAr=u=>{try{return F.ar.embedder.font.hasGlyphForCodePoint(u)}catch(e){return true}};
+  const width=(p,size)=>p.br?0:fontFor(p).widthOfTextAtSize(p.text,size);
+
+  /* simple bidi: reorder pieces of one line into visual order */
+  const visual=(line,rtl)=>{
+    const dir=line.map(p=>p.ar?'R':LT_CH.test(p.text)?'L':'N');
+    const base=rtl?'R':'L';
+    for(let k=0;k<dir.length;k++)if(dir[k]==='N'){let a=k-1;while(a>=0&&dir[a]==='N')a--;let z=k;while(z<dir.length&&dir[z]==='N')z++;const L=a>=0?dir[a]:base,R=z<dir.length?dir[z]:base;for(let q=k;q<z;q++)dir[q]=L===R?L:base;k=z-1}
+    let seq=line.map((p,k)=>({p,d:dir[k]}));
+    if(rtl)seq.reverse();
+    const flip=rtl?'L':'R',out=[];
+    for(let k=0;k<seq.length;){if(seq[k].d===flip){let z=k;while(z<seq.length&&seq[z].d===flip)z++;out.push(...seq.slice(k,z).reverse());k=z}else out.push(seq[k++])}
+    return out.map(o=>o.p);
+  };
+
+  /* paragraph layout and drawing */
+  function para(spans,o={}){
+    const size=o.size||11,lh=size*(o.lead||1.45),ind=o.indent||0,maxW=(o.width||W)-ind,x0=(o.x??M)+ind;
+    const ws=words(spans);if(!ws.length)return;
+    const rtl=o.rtl??(()=>{for(const p of ws){if(p.ar)return true;if(LT_CH.test(p.text||''))return false}return false})();
+    const lines=[];let cur=[],cw=0;
+    for(const p of ws){
+      if(p.br){lines.push(cur);cur=[];cw=0;continue}
+      if(p.sp&&!cur.length)continue;
+      const w=width(p,size);
+      if(cw+w>maxW&&cur.length&&!p.sp){
+        let k=cur.length;while(k>0&&cur[k-1].glue)k--;
+        const carry=k>0?cur.splice(k):[];
+        while(cur.length&&cur[cur.length-1].sp)cur.pop();
+        lines.push(cur);cur=carry;cw=carry.reduce((a,q)=>a+width(q,size),0);
+      }
+      cur.push(p);cw+=w;
+    }
+    while(cur.length&&cur[cur.length-1].sp)cur.pop();if(cur.length)lines.push(cur);
+    if(o.measure)return lines.length*lh;
+    lines.forEach((ln,n)=>{
+      if(!o.fixedY){ensure(lh);}
+      const base=o.fixedY!=null?o.fixedY-n*lh:y;
+      const vis=visual(ln,rtl),lw=vis.reduce((a,q)=>a+width(q,size),0);
+      let x=rtl&&!o.bullet?x0+maxW-lw:x0;
+      const ty=base-size;
+      for(const p of vis){const f=fontFor(p),w=width(p,size);if(!p.sp)page.drawText(safe(f,p.text),{x,y:ty+(p.ar?size*.08:0),size:p.code?size*.92:size,font:f,color:p.color||o.color||INK});x+=w}
+      if(n===0&&o.bullet)page.drawText(o.bullet,{x:x0-(o.bulletW||13),y:ty,size,font:/\d/.test(o.bullet)?F.r:F.r,color:o.color||INK});
+      if(o.bar)page.drawRectangle({x:x0-10,y:base-lh+2,width:2.2,height:lh,color:TEAL});
+      if(o.fixedY==null)y-=lh;
+    });
+    if(o.fixedY==null)y-=o.after??size*.55;
+  }
+  const HS={1:[19,1.25,'b',INK],2:[15,1.3,'b',TEAL],3:[12.5,1.3,'b',INK],4:[11.5,1.3,'bi',INK],5:[11,1.3,'bi',INK],6:[11,1.3,'bi',INK]};
+  function heading(t){
+    const [size,lead,st,color]=HS[t.depth]||HS[3];
+    y-=t.depth<=2?size*.7:size*.45;
+    ensure(size*lead*2.5);
+    para(flat(t.tokens,{b:1,i:st==='bi'?1:0}),{size,lead,color,after:t.depth===2?4:size*.35});
+    if(t.depth===2){page.drawLine({start:{x:M,y:y+2},end:{x:M+W,y:y+2},thickness:.6,color:RULE});y-=6}
+  }
+  function list(t,level){
+    let n=+t.start||1;
+    for(const it of t.items){
+      const inner=it.tokens||[],ind=16+level*16;
+      const bullet=t.ordered?(n++)+'.':level?'◦':'•';
+      let first=true;
+      for(const s of inner){
+        if((s.type==='text'||s.type==='paragraph')&&first){para(flat(s.tokens||[s]),{indent:ind,bullet,bulletW:t.ordered?16:11,after:2.5});first=false}
+        else if(s.type==='list')list(s,level+1);
+        else blocks([s],ind);
+      }
+    }
+    y-=level?0:5;
+  }
+  function table(t){
+    const cols=t.header.length,size=9.8,lh=size*1.35,pad=5;
+    const cellSpans=c=>flat(c.tokens);
+    const nat=t.header.map((h,k)=>Math.min(260,Math.max(...[h,...t.rows.map(r=>r[k])].map(c=>c?words(cellSpans(c)).reduce((a,p)=>a+width(p,size),0):0))+2*pad));
+    const tot=nat.reduce((a,b)=>a+b,0);
+    let cw=nat.map(w=>Math.max(48,w*W/Math.max(tot,1)));const s=W/cw.reduce((a,b)=>a+b,0);cw=cw.map(w=>w*s);
+    const row=(cells,head)=>{
+      const hs=cells.map((c,k)=>c?para(cellSpans(c),{size,width:cw[k]-2*pad,measure:1,lead:1.35}):lh);
+      const rh=Math.max(lh,...hs)+2*pad;
+      ensure(rh);
+      let x=M;
+      cells.forEach((c,k)=>{
+        if(head)page.drawRectangle({x,y:y-rh,width:cw[k],height:rh,color:SHADE});
+        page.drawRectangle({x,y:y-rh,width:cw[k],height:rh,borderColor:RULE,borderWidth:.6});
+        if(c)para(head?flat(c.tokens,{b:1}):cellSpans(c),{size,x:x+pad,width:cw[k]-2*pad,fixedY:y-pad,lead:1.35});
+        x+=cw[k];
+      });
+      y-=rh;
+    };
+    y-=3;row(t.header,true);t.rows.forEach(r=>row(r,false));y-=10;
+  }
+  function blocks(toks,ind=0){
+    for(const t of toks){
+      if(t.type==='heading')heading(t);
+      else if(t.type==='paragraph'||t.type==='text')para(flat(t.tokens||[t]),{indent:ind});
+      else if(t.type==='list')list(t,ind?1:0);
+      else if(t.type==='table')table(t);
+      else if(t.type==='blockquote'){for(const s of t.tokens)if(s.type==='paragraph'||s.type==='text')para(flat(s.tokens||[s]),{indent:ind+14,color:GREY,bar:1});else blocks([s],ind+14)}
+      else if(t.type==='code'){for(const l of t.text.split('\n'))para([{text:l||' ',code:1}],{indent:ind+8,size:9.5,lead:1.3,after:0});y-=6}
+      else if(t.type==='hr'){ensure(12);y-=4;page.drawLine({start:{x:M,y},end:{x:M+W,y},thickness:.6,color:RULE});y-=10}
+    }
+  }
+
+  blocks(marked.lexer(notesMd));
+  const pages=doc.getPages(),title=docTitle();
+  pages.forEach((p,k)=>{
+    const t=`${k+1} / ${pages.length}`;
+    p.drawText(t,{x:PW-M-F.r.widthOfTextAtSize(t,8.5),y:M/2,size:8.5,font:F.r,color:GREY});
+    p.drawText(safe(F.r,clean(title)).slice(0,90),{x:M,y:M/2,size:8.5,font:F.r,color:GREY});
+  });
+  doc.setTitle(clean(title));doc.setCreator('Lecture Transcriber');doc.setProducer('Lecture Transcriber');
+  return new Blob([await doc.save()],{type:'application/pdf'});
 }
 async function downloadPdf(btn){
   if(!notesMd) return status('Generate the notes first.',null,true);
   flash(btn,'Preparing PDF...');
-  try{
-    await loadScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
-    const f=font(), fam=`'${f.web}','Noto Naskh Arabic',${f.serif?'serif':'sans-serif'}`;
-    await Promise.all([document.fonts.load(`16px '${f.web}'`),document.fonts.load(`bold 16px '${f.web}'`),document.fonts.load(`16px 'Noto Naskh Arabic'`)]).catch(()=>{});
-    const el=document.createElement('div');
-    el.className='pdfdoc';el.style.fontFamily=fam;
-    el.innerHTML=notesHtml()+($('incTrans').checked&&segments.length?'<h2 class="newpage">Full transcript</h2>'+transHtml():'');
-    el.querySelectorAll('p,li,td,th').forEach(n=>{if(hasAr(n.textContent)&&!/[a-z]{3}/i.test(n.textContent))n.dir='rtl'});
-    const holder=document.createElement('div');holder.style.cssText='position:absolute;left:0;top:0;width:0;height:0;overflow:hidden';holder.appendChild(el);document.body.appendChild(holder);rasterArabic(el);
-    const y=scrollY;scrollTo(0,0);
-    try{await html2pdf().set({margin:[16,16,18,16],filename:base()+' - notes.pdf',image:{type:'jpeg',quality:0.96},html2canvas:{scale:2,backgroundColor:'#ffffff',scrollX:0,scrollY:0},jsPDF:{unit:'mm',format:'a4',orientation:'portrait'},pagebreak:{mode:['css','legacy'],before:'.newpage',avoid:['tr','li','p','h2','h3','blockquote']}}).from(el).save()}
-    finally{holder.remove();scrollTo(0,y)}
-    flash(btn,'PDF downloaded');
-  }catch(e){status(e.message,null,true);flash(btn,'Download PDF')}
+  try{saveBlob(base()+' - notes.pdf',await buildPdf());flash(btn,'PDF downloaded')}
+  catch(e){console.error(e);status('PDF export failed: '+e.message,null,true);flash(btn,'Download PDF')}
 }
 
 async function downloadWord(btn){
