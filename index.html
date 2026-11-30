@@ -465,14 +465,20 @@ function cutChunk(j,i){
 }
 /* video slides: grab frames with the browser's own decoder, skip near-identical ones */
 const FRAME_EVERY=15, MAX_FRAMES=40;
-let frameVid=null, frameQueue=Promise.resolve();
+const FRAME_READERS=2, frameVids=[], frameQueues=Array(FRAME_READERS).fill(Promise.resolve());
 function seekTo(v,t){return new Promise((res,rej)=>{const to=setTimeout(()=>rej(new Error('seek timeout')),8000);v.onseeked=()=>{clearTimeout(to);res()};v.currentTime=t})}
-function grabFrames(start,len){
+async function frameReader(n){
+  if(frameVids[n]&&frameVids[n]._file===file) return frameVids[n];
+  const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(file);v._file=file;
+  await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('video decode failed'));setTimeout(()=>rej(new Error('video load timeout')),20000)});
+  return frameVids[n]=v;
+}
+function grabFrames(start,len,slot){
+  const n=(slot||0)%FRAME_READERS;
   const run=async()=>{
-    if(!frameVid){frameVid=document.createElement('video');frameVid.muted=true;frameVid.playsInline=true;frameVid.preload='auto';frameVid.src=URL.createObjectURL(file);
-      await new Promise((res,rej)=>{frameVid.onloadeddata=res;frameVid.onerror=()=>rej(new Error('video decode failed'));setTimeout(()=>rej(new Error('video load timeout')),15000)})}
-    const v=frameVid,W=Math.min(768,v.videoWidth||768),H=Math.round(W*(v.videoHeight||432)/(v.videoWidth||768));
+    const v=await frameReader(n);
     if(!v.videoWidth) return [];
+    const W=Math.min(768,v.videoWidth),H=Math.round(W*v.videoHeight/v.videoWidth);
     const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
     const tc=document.createElement('canvas');tc.width=32;tc.height=18;const tg=tc.getContext('2d',{willReadFrequently:true});
     const out=[];let prev=null;
@@ -489,7 +495,7 @@ function grabFrames(start,len){
     }
     return out;
   };
-  const p=frameQueue.then(run,run);frameQueue=p.catch(()=>{});return p;
+  const p=frameQueues[n].then(run,run);frameQueues[n]=p.catch(()=>{});return p;
 }
 const b64 = u8 => new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(new Blob([u8]))});
 
@@ -703,7 +709,7 @@ async function processJob(){
       const c=await cutChunk(j,i);
       if(!c.u8||c.u8.length<2000){j.results[i]=[];stopAt=Math.min(stopAt,i);return}
       let frames=[];
-      if(j.video&&$('useSlides').checked){try{frames=await grabFrames(a,CHUNK_SEC)}catch(e){if(e.message==='cancelled')throw e;console.warn('frames',e)}}
+      if(j.video&&$('useSlides').checked){try{frames=await grabFrames(a,CHUNK_SEC,i)}catch(e){if(e.message==='cancelled')throw e;console.warn('frames',e)}}
       parts=[{inline_data:{mime_type:c.mime,data:await b64(c.u8)}}];
       for(const fr of frames)parts.push({text:'Frame at '+fmt(fr.t)},{inline_data:{mime_type:'image/jpeg',data:fr.data}});
       parts.push({text:transcriptPrompt('Transcribe this entire audio clip.',frames.length>0)});
