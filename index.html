@@ -105,7 +105,10 @@ textarea{min-height:84px;resize:vertical}
 .drop .meta{font-weight:400}
 .vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0 0 0 0)}
 #pickBtn{margin-top:10px}
-audio{width:100%;margin-top:14px}
+#player{width:100%;margin-top:14px;border-radius:12px;background:#000;display:block}
+#player.isaudio{height:54px;background:transparent}
+#player[hidden]{display:none}
+.fgrid>div:nth-child(5){grid-column:1/-1}
 .meta{font-size:14px;color:var(--mute);margin-top:8px}
 .tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
 .progress{margin-top:16px;display:none}
@@ -194,7 +197,7 @@ audio{width:100%;margin-top:14px}
       <h1>Turn any lecture into clear English study notes.</h1>
       <p class="lede">Upload a recording in Lebanese or Egyptian Arabic, French, English, or all of them at once. Get a precise transcript and organised notes you can download as PDF or Word.</p>
       <div class="cta"><a class="btn solid" href="#app">Start transcribing</a><a class="btn ghost" href="#how">See how it works</a></div>
-      <ul class="facts"><li>Recordings of several hours</li><li>Exact drug names and doses</li><li>Free to use</li></ul>
+      <ul class="facts"><li>Recordings of several hours</li><li>Exact drug names and doses</li><li>Audio or video</li><li>Free to use</li></ul>
     </div>
     <figure class="heroart" aria-label="Example of a lecture recording becoming study notes">
       <div class="wavecard"><svg class="bigmark"><use href="#mark"/></svg><span class="file">Cardiology lecture.m4a <b>1:52:10</b></span></div>
@@ -215,7 +218,7 @@ audio{width:100%;margin-top:14px}
     <h2>Three steps from recording to revision</h2>
     <ol class="steps">
       <li><span class="n">1</span><h3>Add your free key</h3><p>Create a free Gemini key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> and paste it once. It stays in your browser.</p></li>
-      <li><span class="n">2</span><h3>Upload the lecture</h3><p>Any length or format. The recording is split into parts and transcribed in parallel.</p></li>
+      <li><span class="n">2</span><h3>Upload the lecture</h3><p>Audio or video, any length. For videos, the slides on screen are read too. The recording is split into parts and transcribed in parallel.</p></li>
       <li><span class="n">3</span><h3>Study from your notes</h3><p>Read structured notes, then download them as PDF or Word, or copy them anywhere.</p></li>
     </ol>
   </div>
@@ -275,15 +278,16 @@ audio{width:100%;margin-top:14px}
       </section>
 
       <section class="panel" aria-label="Recording">
-        <h3 class="ph"><span class="n">2</span>Recording</h3>
+        <h3 class="ph"><span class="n">2</span>Recording or video</h3>
         <label class="drop" id="drop" for="file">
           <svg class="dropmark"><use href="#mark"/></svg>
-          <strong>Tap to choose a recording</strong>
-          <span class="meta">or drop it here. MP3, M4A, WAV, OGG, AAC, FLAC, WEBM or video, any length</span>
+          <strong>Tap to choose a recording or video</strong>
+          <span class="meta">or drop it here. Audio (MP3, M4A, WAV, OGG, AAC, FLAC) or video (MP4, MOV, MKV, WEBM, AVI), any length</span>
         </label>
         <input id="file" type="file" class="vh">
         <button id="pickBtn" class="btn ghost wide" type="button">Choose file</button>
-        <audio id="player" controls hidden></audio>
+        <video id="player" class="isaudio" controls playsinline preload="metadata" hidden></video>
+        <label class="check" id="slidesOpt" hidden><input id="useSlides" type="checkbox" checked> Read the slides shown in the video and add them to the notes</label>
         <div class="meta" id="fileMeta"></div>
         <div class="tools">
           <button class="btn solid wide" id="go" type="button" disabled>Transcribe and take notes</button>
@@ -342,6 +346,7 @@ audio{width:100%;margin-top:14px}
       <div><h3>Code-switching understood</h3><p>Lebanese and Egyptian dialect, French and English, even inside one sentence. Dialect is kept as spoken, then translated faithfully.</p></div>
       <div><h3>Every word, not a summary</h3><p>Precise mode listens carefully, keeps medical terms, drug names, numbers and doses exactly, and never skips a passage.</p></div>
       <div><h3>Notes ready for revision</h3><p>Overview, key concepts, comparison tables, high-yield points and terminology, in formal academic English.</p></div>
+      <div><h3>Video lectures with slides</h3><p>Upload a lecture video and the slides on screen are read alongside the speech, so headings, tables and drug names from the slides reach your notes.</p></div>
       <div><h3>Long recordings, fast</h3><p>Hours-long lectures are cut into parts on your device and transcribed in parallel, with nothing lost at the joins.</p></div>
     </div>
   </div>
@@ -353,6 +358,7 @@ audio{width:100%;margin-top:14px}
     <details><summary>Is it really free?</summary><p>Yes. The app is free, and the Gemini key from Google AI Studio is free. A free key has daily limits; for heavy use you can switch on billing in your own Google account.</p></details>
     <details><summary>Where does my audio go?</summary><p>Directly from your browser to Google's Gemini service, using your own key. Nothing is stored on this website. Your key and your last result are kept only in your browser.</p></details>
     <details><summary>How accurate is it?</summary><p>Very accurate on clear recordings. For heavy dialect or noisy rooms, use Precise mode with the Pro model, and add the topic and key terms in Context. Always check important values against the recording.</p></details>
+    <details><summary>Can I upload a video?</summary><p>Yes. Upload a lecture video (MP4, MOV, MKV, WEBM or AVI). The speech is transcribed as usual, and the slides shown on screen are read to correct spellings and to add slide content, such as tables and drug names, to your notes. You can switch this off under the video preview.</p></details>
     <details><summary>Does it work on my phone?</summary><p>Yes, in Chrome or Safari. Add it to your home screen from the browser menu to open it like an app.</p></details>
   </div>
 </section>
@@ -372,7 +378,7 @@ const API = 'https://generativelanguage.googleapis.com';
 const FF_CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/';
 const CHUNK_SEC = 600, OVERLAP = 6;
 const FALLBACKS = ['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest','gemini-2.5-flash-lite','gemini-pro-latest','gemini-2.5-pro'];
-let file = null, duration = 0, segments = [], notesMd = '', abort = null, job = null, ff = null, deadModels = new Set(), noThink = new Set();
+let slides = [], file = null, duration = 0, segments = [], notesMd = '', abort = null, job = null, ff = null, deadModels = new Set(), noThink = new Set();
 
 const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 ['key','model','ctx','style','parallel','quality'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='model'&&![...$('model').options].some(o=>o.value===v))$('model').add(new Option(v,v));$(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).value))});
@@ -383,15 +389,19 @@ const toSec = t => String(t||'0').split(':').map(Number).reduce((a,b)=>a*60+(b||
 const status = (msg,pct,isErr) => {$('progress').style.display='block';$('status').textContent=msg;$('status').className=isErr?'err':'';if(pct!=null)$('barFill').style.width=pct+'%'};
 const sleep = ms => new Promise((r,j)=>{const t=setTimeout(r,ms);abort?.signal.addEventListener('abort',()=>{clearTimeout(t);j(new Error('cancelled'))},{once:true})});
 
+var extOf = f => (f.name.split('.').pop()||'').toLowerCase();
+const VIDEO_EXT=['mp4','m4v','mov','mkv','webm','avi','wmv','flv','3gp','mpeg','mpg','ts','mts'];
+const isVideo = f => /^video\//.test(f.type)||(VIDEO_EXT.includes(extOf(f))&&!(extOf(f)==='webm'&&/^audio/.test(f.type)));
 const MIME = {mp3:'audio/mp3',m4a:'audio/mp4',mp4:'audio/mp4',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',aac:'audio/aac',flac:'audio/flac',webm:'audio/webm',aiff:'audio/aiff'};
-const extOf = f => (f.name.split('.').pop()||'').toLowerCase();
+var extOf = f => (f.name.split('.').pop()||'').toLowerCase();
 const mimeOf = f => MIME[extOf(f)]||f.type||'audio/mpeg';
 
 /* file selection */
 const pick = f => {
   if(!f || f===file) return;
   file = f; job = null; $('resume').hidden = true; duration = 0;
-  const p=$('player');p.src=URL.createObjectURL(f);p.hidden=false;
+  const p=$('player'),vid=isVideo(f);p.src=URL.createObjectURL(f);p.hidden=false;p.classList.toggle('isaudio',!vid);
+  $('slidesOpt').hidden=!vid;
   $('fileMeta').textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB';
   p.onloadedmetadata=()=>{if(isFinite(p.duration)&&p.duration>0){duration=p.duration;$('fileMeta').textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB · '+fmt(duration)}};
   $('go').disabled=false;
@@ -452,6 +462,34 @@ function cutChunk(j,i){
     return {u8:await ff.call('read',{path:out+'.mp3'}),mime:'audio/mp3'};
   };
   const p=cutQueue.then(run,run);cutQueue=p.catch(()=>{});return p;
+}
+/* video slides: grab frames with the browser's own decoder, skip near-identical ones */
+const FRAME_EVERY=15, MAX_FRAMES=40;
+let frameVid=null, frameQueue=Promise.resolve();
+function seekTo(v,t){return new Promise((res,rej)=>{const to=setTimeout(()=>rej(new Error('seek timeout')),8000);v.onseeked=()=>{clearTimeout(to);res()};v.currentTime=t})}
+function grabFrames(start,len){
+  const run=async()=>{
+    if(!frameVid){frameVid=document.createElement('video');frameVid.muted=true;frameVid.playsInline=true;frameVid.preload='auto';frameVid.src=URL.createObjectURL(file);
+      await new Promise((res,rej)=>{frameVid.onloadeddata=res;frameVid.onerror=()=>rej(new Error('video decode failed'));setTimeout(()=>rej(new Error('video load timeout')),15000)})}
+    const v=frameVid,W=Math.min(768,v.videoWidth||768),H=Math.round(W*(v.videoHeight||432)/(v.videoWidth||768));
+    if(!v.videoWidth) return [];
+    const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
+    const tc=document.createElement('canvas');tc.width=32;tc.height=18;const tg=tc.getContext('2d',{willReadFrequently:true});
+    const out=[];let prev=null;
+    const end=Math.min(start+len,(v.duration&&isFinite(v.duration))?v.duration-0.5:start+len);
+    for(let t=start+2;t<end&&out.length<MAX_FRAMES;t+=FRAME_EVERY){
+      if(abort?.signal.aborted) throw new Error('cancelled');
+      try{await seekTo(v,t)}catch(e){break}
+      tg.drawImage(v,0,0,32,18);const px=tg.getImageData(0,0,32,18).data;const sig=new Float32Array(576);
+      for(let k=0;k<576;k++)sig[k]=(px[k*4]+px[k*4+1]+px[k*4+2])/3;
+      if(prev){let d=0;for(let k=0;k<576;k++)d+=Math.abs(sig[k]-prev[k]);if(d/576<4)continue}
+      prev=sig;g.drawImage(v,0,0,W,H);
+      const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.72));
+      if(blob) out.push({t:t-start,data:await b64(new Uint8Array(await blob.arrayBuffer()))});
+    }
+    return out;
+  };
+  const p=frameQueue.then(run,run);frameQueue=p.catch(()=>{});return p;
 }
 const b64 = u8 => new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(new Blob([u8]))});
 
@@ -553,6 +591,11 @@ async function uploadFile(f){
   return {file_data:{mime_type:mime,file_uri:info.uri}};
 }
 
+function parseResult(txt){
+  const clean=txt.replace(/^```(?:json)?\s*|\s*```$/g,'').trim();
+  try{const v=JSON.parse(clean);if(!Array.isArray(v))return {segments:v.segments||[],slides:Array.isArray(v.slides)?v.slides:[]}}catch(e){}
+  return {segments:parseSegs(txt),slides:[]};
+}
 function parseSegs(txt){
   txt=txt.replace(/^```(?:json)?\s*|\s*```$/g,'').trim();
   try{const v=JSON.parse(txt);return Array.isArray(v)?v:(v.segments||[])}catch(e){}
@@ -562,7 +605,7 @@ function parseSegs(txt){
 }
 
 /* prompts */
-function transcriptPrompt(rangeNote){
+function transcriptPrompt(rangeNote,withFrames){
   const precise=$('quality').value==='precise', orig=precise||$('keepOrig').checked, spk=$('speakers').checked;
   return `You are an expert medical transcriber and interpreter. The recording switches freely between English, French, Lebanese Arabic and Egyptian Arabic, often inside one sentence. Accuracy of every word is the priority.
 
@@ -584,7 +627,8 @@ Output fields for each segment of one to three sentences:
 - "lang": one of "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed".
 - "speaker": ${spk?'a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'empty string.'}
 ${$('ctx').value.trim()?'\nContext from the user (use it for names, spellings and terminology):\n'+$('ctx').value.trim()+'\n':''}
-Return only JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]}`;
+${withFrames?`\nVIDEO FRAMES: images from the lecture video are attached, each preceded by its time in this clip. Use any text on the slides to spell names, terms and drugs correctly in the transcript. Also return "slides": one entry per distinct slide or board shown, with "t" (time) and "text" (the slide's title and content in concise English: headings, bullet points, labels, tables as rows, numbers and doses exactly). Skip frames that show only the lecturer, the audience or a blank screen.\n`:''}
+Return only JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]${withFrames?',"slides":[{"t":"0:00","text":""}]':''}}`;
 }
 const STYLES={
   lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable), "Terminology" (term, meaning, and the original French or Arabic phrase if one was used).`,
@@ -598,8 +642,9 @@ function notesPrompt(){
 
 Requirements: be precise and complete. Do not invent facts that are not in the transcript. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
 ${$('ctx').value.trim()?'\nContext: '+$('ctx').value.trim()+'\n':''}
+${slides.length?`\nThe lecture was a video. Below the transcript is the text of the slides that were shown. Use the transcript as the main source and add slide content (headings, definitions, tables, figures, drug names and doses) where it is relevant and not already covered. Do not mention slides or the video in the notes.\n`:''}
 TRANSCRIPT:
-${t}`;
+${t}${slides.length?'\n\nSLIDES:\n'+slides.map(s=>s.text).join('\n---\n'):''}`;
 }
 
 /* main flow: split into 10-minute pieces, transcribe each, then write notes */
@@ -625,7 +670,7 @@ async function prepareJob(){
   const chunks=[];
   if(mode==='upload'&&dur<=CHUNK_SEC*1.2) chunks.push(0);
   else for(let s=0;s<dur;s+=CHUNK_SEC)chunks.push(s);
-  return {mode,inPath,dur,chunks,copyFmt,results:{},media:null,known:dur!==6*3600};
+  return {mode,inPath,dur,chunks,copyFmt,results:{},slides:{},video:isVideo(file),media:null,known:dur!==6*3600};
 }
 /* remove looping repeats and words duplicated where two pieces overlap */
 const wordsOf=s=>String(s||'').toLowerCase().match(/[\p{L}\p{N}']+/gu)||[];
@@ -657,7 +702,11 @@ async function processJob(){
     if(j.mode==='split'){
       const c=await cutChunk(j,i);
       if(!c.u8||c.u8.length<2000){j.results[i]=[];stopAt=Math.min(stopAt,i);return}
-      parts=[{inline_data:{mime_type:c.mime,data:await b64(c.u8)}},{text:transcriptPrompt('Transcribe this entire audio clip.')}];
+      let frames=[];
+      if(j.video&&$('useSlides').checked){try{frames=await grabFrames(a,CHUNK_SEC)}catch(e){if(e.message==='cancelled')throw e;console.warn('frames',e)}}
+      parts=[{inline_data:{mime_type:c.mime,data:await b64(c.u8)}}];
+      for(const fr of frames)parts.push({text:'Frame at '+fmt(fr.t)},{inline_data:{mime_type:'image/jpeg',data:fr.data}});
+      parts.push({text:transcriptPrompt('Transcribe this entire audio clip.',frames.length>0)});
       offset=a;
     }else{
       const range=total>1?`Transcribe ONLY the portion of the audio from ${fmt(a)} to ${fmt(b)}. Give start times measured from the start of the whole file.`:'Transcribe the entire audio.';
@@ -666,7 +715,10 @@ async function processJob(){
     active++;show();
     try{
       const txt=await generate(parts,true,label);
-      let got=parseSegs(txt).filter(s=>s&&(s.english||s.original));
+      const res=parseResult(txt);
+      j.slides[i]=(res.slides||[]).filter(s=>s&&s.text).map(s=>({t:fmt(toSec(s.t)+offset),text:String(s.text)}));
+      slides=Object.keys(j.slides).sort((x,y)=>x-y).flatMap(k=>j.slides[k]);
+      let got=(res.segments||[]).filter(s=>s&&(s.english||s.original));
       if(j.mode==='split') got=got.filter(s=>toSec(s.t)<CHUNK_SEC);
       got=dedupeRuns(got).map(s=>({...s,english:String(s.english||'').replace(/\s*\[(?:\?|inaudible|unclear)\]/gi,''),t:fmt(toSec(s.t)+offset)}));
       if(j.mode==='upload'&&total>1) got=got.filter(s=>toSec(s.t)>=a-5&&toSec(s.t)<b+5);
@@ -697,7 +749,7 @@ async function start(resume){
   abort=new AbortController();
   $('go').disabled=true;$('resume').hidden=true;$('cancel').hidden=false;
   try{
-    if(!resume||!job){segments=[];notesMd='';renderSegs();job=await prepareJob()}
+    if(!resume||!job){segments=[];slides=[];notesMd='';renderSegs();job=await prepareJob()}
     await processJob();
   }catch(e){
     const cancelled=abort?.signal.aborted||e.message==='cancelled';
@@ -1065,8 +1117,8 @@ $('dlTxt').onclick=()=>dl(base()+' - transcript.txt',transText());
 ['docFont','incTrans'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='incTrans')$(id).checked=v==='1';else $(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,id==='incTrans'?($(id).checked?'1':'0'):$(id).value))});
 
 /* remember last result */
-function save(){store.set('lt_last',JSON.stringify({segments,notesMd,name:file?.name}))}
-try{const l=JSON.parse(store.get('lt_last')||'null');if(l&&l.segments?.length){segments=l.segments;notesMd=l.notesMd||'';renderSegs();if(notesMd)renderNotes();$('fileMeta').textContent='Last result: '+(l.name||'')}}catch(e){}
+function save(){store.set('lt_last',JSON.stringify({segments,slides,notesMd,name:file?.name}))}
+try{const l=JSON.parse(store.get('lt_last')||'null');if(l&&l.segments?.length){segments=l.segments;slides=l.slides||[];notesMd=l.notesMd||'';renderSegs();if(notesMd)renderNotes();$('fileMeta').textContent='Last result: '+(l.name||'')}}catch(e){}
 }
 </script>
 </body>
