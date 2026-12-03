@@ -148,6 +148,8 @@ textarea{min-height:84px;resize:vertical}
 .lit-fig{margin:18px 0 22px;padding:14px;border:1px solid var(--rule);border-radius:14px;background:light-dark(#fff,#f4f7f7)}
 .lit-fig img{display:block;max-width:100%;max-height:520px;margin:0 auto;border-radius:6px}
 .lit-fig figcaption{font-size:14px;color:light-dark(#2a3a42,#2a3a42);margin-top:10px;line-height:1.5}
+.gen-fig{border-style:dashed}
+.gen-fig .src{color:#8a5a0a}
 .lit-fig .src{display:block;font-size:12.5px;color:#5b6870;margin-top:4px}
 /* features, faq, footer */
 .features{padding:clamp(48px,7vw,88px) 0}
@@ -250,6 +252,7 @@ textarea{min-height:84px;resize:vertical}
         </select>
 
         <label class="check"><input id="addFigs" type="checkbox" checked> Add figures from peer-reviewed medical literature (Open-i by the US National Library of Medicine, and Europe PMC)</label>
+        <label class="check"><input id="genFigs" type="checkbox" checked> When no published figure fits, draw an accurate diagram or illustration with AI (checked before it is added, and clearly marked)</label>
 
         <details class="adv">
           <summary>Advanced settings</summary>
@@ -812,7 +815,7 @@ function cleanNotes(md){
 async function makeNotes(){
   status('Writing structured notes (they appear as they are written)...',92);
   await makeNotesText();
-  if($('addFigs').checked){ try{ await addFigures(); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); status('Notes are ready. Figures were skipped: '+e.message,100); } }
+  if($('addFigs').checked||$('genFigs').checked){ try{ await addFigures(); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); status('Notes are ready. Figures were skipped: '+e.message,100); } }
 }
 async function makeNotesText(){
   $('notes').innerHTML='';let pending=false;
@@ -845,7 +848,7 @@ $('figsBtn').onclick=async()=>{
   abort=new AbortController();
   try{await addFigures()}catch(e){status('Figures: '+e.message,null,true)}finally{abort=null}
 };
-['addFigs'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null)$(id).checked=v==='1';$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).checked?'1':'0'))});
+['addFigs','genFigs'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null)$(id).checked=v==='1';$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).checked?'1':'0'))});
 $('regen').onclick=async()=>{
   if(!segments.length||abort) return;
   abort=new AbortController();
@@ -950,7 +953,7 @@ async function imageBytes(urls,maxW=1400){
   }
   return null;
 }
-const stripFigs = md => md.replace(/\n*<figure class="lit-fig"[\s\S]*?<\/figure>\n*/g,'\n\n').replace(/\n{3,}/g,'\n\n').trim();
+const stripFigs = md => md.replace(/\n*<figure class="lit-fig[^"]*"[\s\S]*?<\/figure>\n*/g,'\n\n').replace(/\n{3,}/g,'\n\n').trim();
 const shortCite = c => { const a=String(c.authors||'').split(',')[0].trim(); return `${a?a+(String(c.authors).includes(',')?' et al.':'')+' ':''}${c.title?c.title.replace(/\.$/,'')+'. ':''}${c.journal?c.journal+(c.year?', '+c.year:'')+'. ':''}${c.pmcid||''}`.trim(); };
 function licFmt(s){
   s=String(s||'').trim(); if(!s) return '';
@@ -979,20 +982,46 @@ function insertFigure(md,heading,html){
 async function addFigures(){
   if(!notesMd) return;
   const base=stripFigs(notesMd);
-  status('Finding figures: planning which concepts need one...',94);
-  const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose up to 6 places where a figure from the medical literature would genuinely help understanding: anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
+  status('Figures: planning which concepts need one...',94);
+  const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose up to 6 places where a figure would genuinely help understanding: anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
 For each figure give:
 - "heading": one heading from the notes, copied exactly (prefer the most specific sub-heading).
 - "need": a precise description of the ideal figure (what structure or process it must show).
 - "query": 3 to 6 search keywords for a biomedical image search engine, in standard medical terminology, for example "renin angiotensin aldosterone system heart failure schematic".
 - "type": one of diagram, microscopy, xray, ct, mri, ultrasound, photo.
+- "draw": how the figure could be drawn accurately if no published figure is found: "svg" when it can be shown exactly with labelled boxes, arrows and simple shapes (pathways, mechanisms, reflex arcs, feedback loops, classifications, algorithms, comparisons, simple schematic structures); "illustration" for anatomy, histology or gross pathology drawings; "none" for radiology images, clinical photographs or anything that must be real.
 If the notes are not about a medical or biomedical subject, return an empty list.
-Return only JSON: {"figures":[{"heading":"","need":"","query":"","type":"diagram"}]}
+Return only JSON: {"figures":[{"heading":"","need":"","query":"","type":"diagram","draw":"svg"}]}
 
 NOTES:
 ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figures||[];
   if(!plan.length){ status('No figures needed for these notes.',100); return; }
-  status(`Finding figures: searching Open-i (NLM) and Europe PMC for ${plan.length} concepts...`,96);
+  let picks=[];
+  if($('addFigs').checked){
+    try{ picks=await literatureFigures(plan); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); picks=[]; }
+  }
+  const lit=picks.length;
+  if($('genFigs').checked){
+    const have=new Set(picks.map(p=>p.i));
+    const todo=plan.map((p,i)=>i).filter(i=>!have.has(i)&&plan[i].draw&&plan[i].draw!=='none');
+    let done=0;
+    for(const i of todo){
+      if(abort?.signal.aborted) throw new Error('cancelled');
+      status(`Figures: drawing and checking figure ${++done} of ${todo.length} (${plan[i].draw==='svg'?'diagram':'illustration'})...`,97+2*done/todo.length);
+      try{ const g=await generateFigure(plan[i],sectionText(base,plan[i].heading)); if(g) picks.push({i,gen:true,...g}); }
+      catch(e){ if(e.message==='cancelled') throw e; console.warn(e); if(/quota|429|billing|not available/i.test(e.message)) { status('Figures: image generation is not available on this key ('+e.message+').',null,true); if(plan[i].draw!=='svg') continue; } }
+    }
+  }
+  let md=base, n=0;
+  const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);
+  for(const p of order){ n++; md=insertFigure(md,plan[p.i].heading,p.gen?genFigureHtml(n,p.dataUrl,p.caption,p.mode):figureHtml(n,p.c,p.caption)); }
+  notesMd=md; renderNotes(); save();
+  const g=n-lit;
+  status(n?`Added ${n} figure${n>1?'s':''}: ${lit} from peer-reviewed articles${g?`, ${g} drawn and checked by AI`:''}.`:'No figure passed the accuracy checks, so none were added.',100);
+}
+
+async function literatureFigures(plan){
+  status(`Figures: searching Open-i (NLM) and Europe PMC for ${plan.length} concepts...`,95);
   const pools=await Promise.all(plan.map(async p=>{
     const [a,b]=await Promise.all([searchOpenI(p.query,p.type).catch(()=>[]),searchEPMC(p.query).catch(()=>[])]);
     const want=kw(p.need+' '+p.query);
@@ -1000,46 +1029,133 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
     const bad=/kaplan|survival curve|forest plot|flow ?chart of (the )?(study|patient)|prisma|study selection|enrolment|enrollment|consort|odds ratio|hazard ratio|risk ratio|relative risk|confidence interval|meta-analys|outcome of .* compared|cumulative incidence|receiver operating|roc curve|p ?< ?0\./i;
     return all.filter(c=>!bad.test(c.caption)).sort((x,y)=>y.score-x.score).slice(0,8);
   }));
-  if(!pools.some(p=>p.length)){ status(PX?'No suitable figures were found in the literature sources.':'Figures need the Netlify version of the app (lecture-transcriber-and-note-taker.netlify.app).',100); return; }
-  status('Finding figures: choosing the most relevant ones...',97);
+  if(!pools.some(p=>p.length)) return [];
+  status('Figures: choosing the most relevant published figures...',96);
   const listing=plan.map((p,i)=>`NEED ${i}: ${p.need}\n`+pools[i].map((c,k)=>`  [${i}.${k}] ${c.caption.slice(0,480)} (Article: ${c.title.slice(0,140)}; ${c.journal} ${c.year})`).join('\n')).join('\n\n');
   const sel=JSON.parse((await generate([{text:`For each NEED, rank up to 3 candidate figures (best first) whose captions show that it directly illustrates the needed concept and would teach it well to a medical student. Accept only teaching-quality figures of the concept itself: schematic diagrams of mechanisms or pathways, anatomical drawings, normal or pathological histology, or characteristic clinical imaging. Reject figures that report study results (bar or line charts of outcomes, survival curves, forest plots, tables), patient-selection flow charts, figures from unrelated experiments or animal models, and multi-panel figures where only a small part is relevant. If no candidate qualifies, return an empty list for that need.
 For each ranked candidate, also write a one-sentence English caption that is faithful to its original caption and does not add facts.
 Return only JSON: {"choices":[{"need":0,"ranked":[{"pick":"0.3","caption":""},{"pick":"0.1","caption":""}]}]}
 
 ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').choices||[];
-  /* ranked choices: take the first one whose image actually loads */
-  const ranked=sel.map(s=>({need:+s.need,list:(s.ranked||(s.pick!=null?[{pick:s.pick,caption:s.caption}]:[])).map(r=>{const [i,k]=String(r.pick).split('.').map(Number);const c=pools[i]&&pools[i][k];return c?{i,c,caption:r.caption||c.caption.slice(0,200)}:null}).filter(Boolean)})).filter(r=>r.list.length);
-  if(!ranked.length){ status('No literature figure matched these notes closely enough, so none were added.',100); return; }
-  status('Finding figures: loading the images...',97.5);
+  const ranked=sel.map(s=>({list:(s.ranked||(s.pick!=null?[{pick:s.pick,caption:s.caption}]:[])).map(r=>{const [i,k]=String(r.pick).split('.').map(Number);const c=pools[i]&&pools[i][k];return c?{i,c,caption:r.caption||c.caption.slice(0,200)}:null}).filter(Boolean)})).filter(r=>r.list.length);
+  if(!ranked.length||!PX) return [];
+  status('Figures: loading the published images...',96.5);
   let picks=[]; const imgs=[];
   await Promise.all(ranked.map(async r=>{
     for(let cand of r.list){
       if(cand.c.src==='Europe PMC') cand={...cand,c:await resolvePmcImage(cand.c)};
-      const im=PX?await imageBytes([cand.c.img,...cand.c.fallbacks],900):true;
+      const im=await imageBytes([cand.c.img,...cand.c.fallbacks],900);
       if(im){ picks.push(cand); imgs.push(im); return; }
     }
   }));
-  if(!picks.length){ status('Matching figures were found, but their images could not be loaded. Try "Find figures" again later.',100); return; }
-  if(PX){
-    status('Finding figures: checking each image...',98);
-    const parts=[]; const idx=[];
-    picks.forEach((p,n)=>{ if(imgs[n]){ idx.push(n); parts.push({text:`IMAGE ${n}: intended to show: ${plan[p.i].need}`},{inline_data:{mime_type:'image/jpeg',data:''}}); parts[parts.length-1]._b=imgs[n].bytes; } });
-    for(const pt of parts) if(pt._b){ pt.inline_data.data=await b64(pt._b); delete pt._b; }
-    if(parts.length){
-      parts.push({text:'For each IMAGE, decide whether it clearly and directly shows what it is intended to show, is legible, and is suitable as a teaching figure for medical students. Return only JSON: {"checks":[{"image":0,"ok":true}]}'});
-      try{
-        const chk=JSON.parse((await generate(parts,true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').checks||[];
-        const ok=new Set(chk.filter(c=>c.ok).map(c=>+c.image));
-        picks=picks.filter((p,n)=>imgs[n]&&ok.has(n));
-      }catch(e){ picks=picks.filter((p,n)=>imgs[n]); }
-    }else picks=[];
+  if(!picks.length) return [];
+  status('Figures: checking each published image...',97);
+  const parts=[];
+  for(let n=0;n<picks.length;n++) parts.push({text:`IMAGE ${n}: intended to show: ${plan[picks[n].i].need}`},{inline_data:{mime_type:'image/jpeg',data:await b64(imgs[n].bytes)}});
+  parts.push({text:'For each IMAGE, decide whether it clearly and directly shows what it is intended to show, is legible, and is suitable as a teaching figure for medical students. Return only JSON: {"checks":[{"image":0,"ok":true}]}'});
+  try{
+    const chk=JSON.parse((await generate(parts,true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').checks||[];
+    const ok=new Set(chk.filter(c=>c.ok).map(c=>+c.image));
+    return picks.filter((p,n)=>ok.has(n));
+  }catch(e){ if(e.message==='cancelled') throw e; return picks; }
+}
+
+/* ===== Figures drawn by AI when no published figure fits: exact diagrams (SVG) or label-free illustrations, each checked ===== */
+function sectionText(md,heading){
+  const lines=md.split('\n'),norm=s=>s.replace(/^#+\s*/,'').replace(/[*_`]/g,'').trim().toLowerCase();
+  let h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l)===norm(heading)); if(h<0) h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l).includes(norm(heading).slice(0,24)));
+  if(h<0) return md.slice(0,3000);
+  const lvl=lines[h].match(/^#+/)[0].length; let e=h+1;
+  while(e<lines.length&&!(/^#{1,6}\s/.test(lines[e])&&lines[e].match(/^#+/)[0].length<=lvl)) e++;
+  return lines.slice(h,e).join('\n').replace(/<figure[\s\S]*?<\/figure>/g,'').slice(0,3500);
+}
+async function toJpegDataUrl(src,maxW=1600){
+  const img=new Image(); img.decoding='async';
+  await new Promise((res,rej)=>{img.onload=res;img.onerror=()=>rej(new Error('image render failed'));img.src=src});
+  const w=img.naturalWidth||1000,h=img.naturalHeight||700,s=Math.min(1,maxW/w)*(src.startsWith('data:image/svg')?Math.min(2,maxW/w):1);
+  const c=document.createElement('canvas');c.width=Math.round(w*s);c.height=Math.round(h*s);
+  const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',0.9);
+}
+async function drawSvgFigure(item,facts,feedback){
+  const txt=await generate([{text:`Draw an accurate teaching diagram for medical students as one SVG.
+Subject: ${item.need}
+Facts it must show (use only these facts and the standard textbook knowledge needed to draw them correctly; add nothing else):
+${facts}
+${feedback?`\nA reviewer rejected the previous version for these problems; fix all of them:\n${feedback}\n`:''}
+Requirements:
+- Root element <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="H" viewBox="0 0 1000 H"> with H between 500 and 900, and a white background rectangle.
+- A short title at the top (font-size 28, bold).
+- Rounded boxes and arrows with arrowhead markers that show the correct direction of flow, cause and effect, or sequence.
+- Labels in plain English using the exact terms from the facts, spelled correctly. Font-family Arial, sans-serif; font-size 18 to 22. Wrap long labels into several <tspan> lines of at most 24 characters. Every label must sit fully inside its box or next to its arrow, and no text or shapes may overlap.
+- Colours: #0b5d63 for main boxes and arrows, #f2a93b for the key step or highlight, #e6f0f0 for box fills, #14212a for text.
+- No images, scripts, external fonts, links or foreignObject.
+Return only the SVG code.`}],false,'Figures');
+  let svg=(txt.match(/<svg[\s\S]*<\/svg>/i)||[])[0]; if(!svg) return null;
+  if(window.DOMPurify) svg=DOMPurify.sanitize(svg,{USE_PROFILES:{svg:true,svgFilters:true}});
+  if(!/^<svg[^>]*\swidth=/i.test(svg)) svg=svg.replace(/<svg/i,'<svg width="1000" height="700"');
+  if(!/xmlns=/.test(svg)) svg=svg.replace(/<svg/i,'<svg xmlns="http://www.w3.org/2000/svg"');
+  return toJpegDataUrl('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg),2000);
+}
+let imageModelList=null;
+async function imageModels(){
+  if(imageModelList) return imageModelList;
+  let found=[];
+  try{ const d=await (await api('/v1beta/models?pageSize=200')).json();
+    found=(d.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace('models/','')).filter(n=>/image|nano-banana/i.test(n)&&!/imagen|embedding|tts|live/i.test(n));
+    const ver=n=>parseFloat((n.match(/(\d+(?:\.\d+)?)/)||[0,0])[1]); found.sort((a,b)=>(/preview|exp/.test(a)-/preview|exp/.test(b))||ver(b)-ver(a));
+  }catch(e){}
+  return imageModelList=[...new Set([...found,'gemini-3.1-flash-image','gemini-nano-banana-2.1','gemini-2.5-flash-image'])];
+}
+async function drawIllustration(item,facts,feedback){
+  const prompt=`Create a precise medical textbook illustration for medical students.
+Subject: ${item.need}
+It must agree exactly with these facts:
+${facts.slice(0,1800)}
+${feedback?`\nA reviewer rejected the previous version for these problems; fix all of them:\n${feedback}\n`:''}
+Style: clean, professional textbook plate in the manner of Netter or Gray's Anatomy schematics; white background; anatomically correct shapes, proportions and spatial relations; clear, restrained colour coding. Do not include any text, letters, numbers, labels, arrows with text, or watermarks in the image.`;
+  let last;
+  for(const m of await imageModels()){
+    try{
+      const d=await (await api('/v1beta/models/'+encodeURIComponent(m)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{responseModalities:['TEXT','IMAGE']}})})).json();
+      const part=(d.candidates?.[0]?.content?.parts||[]).find(p=>(p.inlineData||p.inline_data)&&/^image\//.test((p.inlineData||p.inline_data).mimeType||(p.inlineData||p.inline_data).mime_type||''));
+      if(!part) { last=new Error('no image returned'); continue; }
+      const x=part.inlineData||part.inline_data;
+      return toJpegDataUrl(`data:${x.mimeType||x.mime_type};base64,${x.data}`,1400);
+    }catch(e){
+      if(e.message==='cancelled'||e.name==='AbortError') throw new Error('cancelled');
+      last=e;
+      if(e.code===404||(e.code===400&&/model|modalit/i.test(e.message))) continue;
+      if(e.code===429||/quota|billing/i.test(e.message)) throw new Error('image quota: '+e.message);
+    }
   }
-  let md=base, n=0;
-  const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);
-  for(const p of order){ n++; md=insertFigure(md,plan[p.i].heading,figureHtml(n,p.c,p.caption)); }
-  notesMd=md; renderNotes(); save();
-  status(n?`Added ${n} figure${n>1?'s':''} from peer-reviewed open-access articles.`:'No figure passed the relevance check, so none were added.',100);
+  throw last||new Error('image generation not available');
+}
+async function generateFigure(item,facts){
+  const mode=item.draw==='svg'?'svg':'illustration';
+  let feedback='';
+  for(let attempt=0;attempt<2;attempt++){
+    const dataUrl=mode==='svg'?await drawSvgFigure(item,facts,feedback):await drawIllustration(item,facts,feedback);
+    if(!dataUrl) return null;
+    const v=JSON.parse((await generate([{text:`You are a strict medical illustrator and examiner checking an AI-drawn teaching figure before it goes into a medical student's notes.
+Intended content: ${item.need}
+Facts from the notes:
+${facts.slice(0,2500)}
+Approve (ok true) only if ALL of these are true:
+- The structures, relations, mechanism and directions shown are accurate according to standard medical textbooks and consistent with the facts.
+- Nothing important is distorted, missing for the stated purpose, or invented.
+${mode==='svg'?'- Every label is spelled correctly, attached to the right element, fully readable, and does not overlap anything.':'- The image contains no text, or any text in it is correct and legible.'}
+- It is clear enough to teach the concept.
+If anything is wrong, set ok to false and list each problem precisely.
+Also write a one-sentence caption describing exactly what the figure shows${mode==='svg'?'':' (name the main structures shown and where they are, since the picture has no labels)'}.
+Return only JSON: {"ok":true,"problems":"","caption":""}`},{inline_data:{mime_type:'image/jpeg',data:dataUrl.split(',')[1]}}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}');
+    if(v.ok) return {dataUrl,caption:v.caption||item.need,mode};
+    feedback=v.problems||'Not accurate enough.';
+  }
+  return null;
+}
+function genFigureHtml(n,dataUrl,caption,mode){
+  return `<figure class="lit-fig gen-fig" data-src="${dataUrl}"><img src="${dataUrl}" alt="${esc(caption)}"><figcaption><b>Figure ${n}.</b> ${esc(caption)} <span class="src">AI-generated ${mode==='svg'?'diagram':'illustration'} based on these notes and checked for accuracy by AI. Not from a published source: verify against your textbook.</span></figcaption></figure>`;
 }
 /* broken image: try the next official address, then hide the figure */
 document.addEventListener('error',e=>{
@@ -1056,8 +1172,8 @@ async function figureAssets(){
   }));
   return out;
 }
-const figFromToken = t => { const m=String(t.raw||t.text||'').match(/<figure class="lit-fig" data-src="([^"]+)"/); return m?m[1].replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>'):null; };
-const notesText = () => notesMd.replace(/<figure class="lit-fig"[\s\S]*?<\/figure>/g,m=>{const d=document.createElement('div');d.innerHTML=m;return '['+(d.querySelector('figcaption')?.textContent||'Figure').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim()+']'});
+const figFromToken = t => { const m=String(t.raw||t.text||'').match(/<figure class="lit-fig[^"]*" data-src="([^"]+)"/); return m?m[1].replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>'):null; };
+const notesText = () => notesMd.replace(/<figure class="lit-fig[^"]*"[\s\S]*?<\/figure>/g,m=>{const d=document.createElement('div');d.innerHTML=m;return '['+(d.querySelector('figcaption')?.textContent||'Figure').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim()+']'});
 
 /* export */
 const transText = () => segments.map(s=>`[${s.t}]${s.speaker?' '+s.speaker:''}${s.lang?' ('+(LANG[s.lang]||s.lang)+')':''}: ${s.english}${$('keepOrig').checked&&s.original&&s.lang!=='en'?'\n    Original: '+s.original:''}`).join('\n');
