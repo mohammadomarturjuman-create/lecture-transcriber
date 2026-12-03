@@ -552,10 +552,15 @@ function genConfig(model,json,fast,label){
   const precise=$('quality').value==='precise', g3=!/2\.5|2\.0|1\.5/.test(model);
   const g={maxOutputTokens:65536,...(json?{responseMimeType:'application/json'}:{})};
   if(!g3) g.temperature=0; /* Gemini 3 models are tuned for their default temperature; lowering it can cause repetition */
+  /* effort per step: heavy thinking only where it pays off (the accuracy review) */
+  let level='low';
+  if(/^Review/.test(label)) level='high';
+  else if(/^Part/.test(label)) level=precise?'low':'minimal';
+  else if(/^Notes/.test(label)) level='low';
+  else if(/^Figures/.test(label)) level='low';
   if(!noThink.has(model)){
-    const deep=precise&&(json?label!=='Figures':true);
-    if(!g3) g.thinkingConfig={thinkingBudget:deep?4096:(/pro/.test(model)?128:(fast?0:1024))};
-    else g.thinkingConfig={thinkingLevel:deep?'high':(fast?'minimal':'low')};
+    if(!g3) g.thinkingConfig={thinkingBudget:/pro/.test(model)?(level==='high'?4096:level==='low'?1024:128):(level==='high'?4096:level==='low'?1024:0)};
+    else g.thinkingConfig={thinkingLevel:/pro/i.test(model)&&level==='minimal'?'low':level};
   }
   return g;
 }
@@ -573,11 +578,14 @@ async function readStream(r,onText){
   if(!out) throw new ApiErr('Empty response',503);
   return out;
 }
-async function generate(parts,json,label,onText){
+async function generate(parts,json,label,onText,opts={}){
   let last;
-  for(let round=0;round<4;round++){
+  const quick=/^(Figures|Review)/.test(label);
+  const rounds=opts.rounds||(quick?2:4);
+  let chain=modelChain(); if(quick){ const f=chain.filter(m=>!/pro/i.test(m)); if(f.length) chain=f; }
+  for(let round=0;round<rounds;round++){
     let again=false;
-    for(const model of modelChain()){
+    for(const model of chain){
       if(abort?.signal.aborted) throw new Error('cancelled');
       try{
         const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:genConfig(model,json,!onText,label)});
@@ -598,9 +606,10 @@ async function generate(parts,json,label,onText){
       }
     }
     if(again){round--;continue}
-    const wait=[8,20,40,60][round];
+    const wait=(quick?[4,10]:[8,20,40,60])[round]||10;
     for(let s=wait;s>0;s--){status(label+': models busy, retrying in '+s+' s...');await sleep(1000)}
   }
+  if(quick) throw new Error('busy: '+(last?.message||'Google is busy'));
   throw new Error('Google\'s servers are still overloaded ('+(last?.message||'busy')+'). Press "Resume where it stopped" in a few minutes; finished parts are kept.');
 }
 $('loadModels').onclick=async()=>{
@@ -662,8 +671,8 @@ How to work:
 
 Output fields for each segment of one to three sentences:
 - "t": start time as M:SS from the start of THIS audio clip.
-- "original": ${orig?'the exact spoken words in the language actually used. If the segment was spoken in English, copy the English words; never translate English speech into Arabic or French.':'empty string.'}
-- "english": a complete, faithful English translation of that segment. English that was spoken in English stays word for word. French and Arabic medical terms take their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
+- "original": ${orig?'only when the segment contains any French or Arabic: the exact spoken words in the language actually used. If the segment was spoken entirely in English, use an empty string (the "english" field already holds the exact words). Never translate English speech into Arabic or French.':'empty string.'}
+- "english": a complete, faithful English translation of that segment. Speech that was in English is written word for word. French and Arabic medical terms take their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
 - "lang": the language actually spoken in the segment: "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed" (only when two languages are really used in the segment).
 - "speaker": ${spk?'a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'empty string.'}
 ${$('ctx').value.trim()?'\nContext from the user (use it for names, spellings and terminology):\n'+$('ctx').value.trim()+'\n':''}
@@ -765,19 +774,23 @@ async function processJob(){
       const res=parseResult(txt);
       if(j.mode==='split'&&$('quality').value==='precise'&&(res.segments||[]).length){
         try{
-          const draft=JSON.stringify({segments:res.segments.map(s=>({t:s.t,speaker:s.speaker||'',lang:s.lang||'',original:s.original||'',english:s.english||''}))});
-          const chk=parseResult(await generate([parts[0],{text:`Below is a draft transcript of this audio clip. Listen to the entire clip again, carefully, and correct the draft:
-- Remove every word, phrase or sentence that is not actually spoken in the audio (including anything that looks invented, guessed, or taken from context).
-- Correct misheard words, names, numbers and medical terms so they match what is said.
-- Add any speech that the draft missed, at the right time.
-- Correct "lang" so it is the language actually spoken, and keep "original" as the exact spoken words (English speech stays in English).
-- Keep the same JSON format, times measured from the start of this clip, and the same English translation style.
-Return only the corrected JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]}
+          const draft=res.segments.map((s,k)=>`${k} [${s.t}] (${s.lang||''}) ${s.english||''}${s.original?'  ||  '+s.original:''}`).join('\n');
+          const chk=JSON.parse((await generate([parts[0],{text:`Below is a numbered draft transcript of this audio clip (index [time] (language) English || original wording). Listen to the entire clip again carefully and report ONLY the corrections needed:
+- "fix": segments whose words do not match what is actually said (misheard words, names, numbers, medical terms, wrong language label). Give the full corrected segment.
+- "remove": indexes of segments that contain speech that is not actually in the audio (invented, guessed or taken from context).
+- "add": speech that the draft missed, with its start time from the start of this clip.
+If the draft is correct, return empty lists. Do not rewrite segments that are already correct.
+Return only JSON: {"fix":[{"i":0,"t":"0:00","lang":"en","english":"","original":""}],"remove":[3],"add":[{"t":"0:00","speaker":"","lang":"en","english":"","original":""}]}
 
 DRAFT:
-${draft}`}],true,label+' (second listen)'));
-          const fixed=(chk.segments||[]).filter(s=>s&&(s.english||s.original));
-          if(fixed.length>=Math.max(1,res.segments.length*0.5)) res.segments=fixed;
+${draft}`}],true,label+' (second listen)')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}');
+          const segs=res.segments.map(s=>({...s}));
+          for(const f of chk.fix||[]){ const k=+f.i; if(segs[k]) segs[k]={...segs[k],...Object.fromEntries(Object.entries(f).filter(([key,v])=>key!=='i'&&v!==undefined&&v!==null))}; }
+          const rm=new Set((chk.remove||[]).map(Number));
+          let out=segs.filter((s,k)=>!rm.has(k));
+          for(const a of chk.add||[]) if(a&&a.english) out.push({speaker:'',original:'',...a});
+          out.sort((x,y)=>toSec(x.t)-toSec(y.t));
+          if(rm.size<=Math.max(2,segs.length*0.5)) res.segments=out;
         }catch(e){ if(e.message==='cancelled') throw e; }
       }
       j.slides[i]=(res.slides||[]).filter(s=>s&&s.text).map(s=>({t:fmt(toSec(s.t)+offset),text:String(s.text)}));
@@ -862,19 +875,22 @@ async function makeNotesText(){
   notesMd=cleanNotes(await generate([{text:notesPrompt()}],false,'Notes',live));
   renderNotes();
   if($('quality').value==='precise'){
-    status('Reviewing the notes for accuracy and clarity...',93);
+    status('Checking the notes for accuracy and clarity...',93);
     const draft=notesMd;
     try{
-      const reviewed=cleanNotes(await generate([{text:`You are a senior medical lecturer reviewing a student's study notes made from a lecture transcript. Return the complete corrected notes in the same Markdown structure.
-Fix: factual errors against standard medical textbooks; numbers, units and values that are wrong or implausible; vague, garbled or incomprehensible sentences (rewrite them clearly); explanations that skip a step; inconsistent terminology; LaTeX or code formatting (use plain text symbols such as 37 °C and ±); any French or Arabic words, transliterations or "original phrase" columns (remove them; the notes must be entirely in English); any statement, term or example that is not supported by the transcript (remove it).
-Keep: every topic, fact, table and heading that is correct; the lecturer's emphasis; formal academic English. Do not add new topics, questions, notes about corrections, or timestamps. Output only the corrected Markdown notes.
+      const ed=JSON.parse((await generate([{text:`You are a senior medical lecturer reviewing a student's study notes made from a lecture transcript. Report ONLY the corrections needed, as exact find-and-replace edits on the Markdown.
+Correct: factual errors against standard medical textbooks; wrong or implausible numbers, units and values; vague, garbled or incomprehensible sentences (rewrite them clearly); explanations that skip a step; inconsistent terminology; LaTeX or code formatting (use plain text symbols such as 37 °C and ±); any French or Arabic words or "original phrase" content (the notes must be entirely in English); any statement, term or example not supported by the transcript (replace with an empty string).
+Each "find" must be copied exactly from the notes (a whole sentence, bullet line or table row, long enough to be unique). Do not change correct content. Do not add questions, comments about corrections, or timestamps.
+Return only JSON: {"edits":[{"find":"","replace":""}]}
 
 TRANSCRIPT (for checking what was said):
 ${segments.map(s=>s.english).join('\n').slice(0,180000)}
 
 NOTES TO REVIEW:
-${draft}`}],false,'Review',live));
-      if(reviewed.length>draft.length*0.6) notesMd=reviewed; else notesMd=draft;
+${draft}`}],true,'Review')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').edits||[];
+      let fixed=draft, applied=0;
+      for(const e of ed){ if(e&&typeof e.find==='string'&&e.find.length>3&&fixed.includes(e.find)){ fixed=fixed.replace(e.find,String(e.replace??'')); applied++; } }
+      notesMd=cleanNotes(fixed.replace(/\n{3,}/g,'\n\n'));
     }catch(e){ if(e.message==='cancelled') throw e; notesMd=draft; }
     renderNotes();
   }
@@ -1026,7 +1042,7 @@ async function addFigures(){
   figLog=[];
   const base=stripFigs(notesMd);
   status('Figures: planning which concepts need one...',94);
-  const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose up to 6 places where a figure would genuinely help understanding: anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
+  const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose every place where a figure would genuinely help understanding (as many as the content needs, at most 12; usually one per major structure, mechanism, pathway or classification): anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
 For each figure give:
 - "heading": one heading from the notes, copied exactly (prefer the most specific sub-heading).
 - "need": a precise description of the ideal figure (what structure or process it must show).
@@ -1049,13 +1065,16 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
   if($('genFigs').checked){
     const have=new Set(picks.map(p=>p.i));
     const todo=plan.map((p,i)=>i).filter(i=>!have.has(i)&&plan[i].draw&&plan[i].draw!=='none');
-    let done=0;
-    for(const i of todo){
+    let done=0, noImages=false;
+    const q=[...todo];
+    status(`Figures: drawing and checking ${todo.length} figure${todo.length>1?'s':''}...`,97);
+    await Promise.all(Array.from({length:Math.min(3,q.length)},async()=>{ while(q.length){ const i=q.shift();
       if(abort?.signal.aborted) throw new Error('cancelled');
-      status(`Figures: drawing and checking figure ${++done} of ${todo.length} (${plan[i].draw==='svg'?'diagram':'illustration'})...`,97+2*done/todo.length);
+      if(noImages&&plan[i].draw!=='svg'){ figLog.push('Illustration for "'+plan[i].need.slice(0,60)+'" skipped: this key has no image-generation model.'); continue; }
       try{ const g=await generateFigure(plan[i],sectionText(base,plan[i].heading)); if(g) picks.push({i,gen:true,...g}); else figLog.push('Drawn figure for "'+plan[i].need.slice(0,60)+'" failed the accuracy check twice, so it was left out.'); }
-      catch(e){ if(e.message==='cancelled') throw e; console.warn(e); figLog.push((plan[i].draw==='svg'?'Diagram':'Illustration')+' for "'+plan[i].need.slice(0,60)+'" could not be drawn: '+e.message.slice(0,140)); }
-    }
+      catch(e){ if(e.message==='cancelled') throw e; console.warn(e); if(/no image-generation model/.test(e.message)) noImages=true; figLog.push((plan[i].draw==='svg'?'Diagram':'Illustration')+' for "'+plan[i].need.slice(0,60)+'" could not be drawn: '+e.message.slice(0,140)); }
+      status(`Figures: ${++done} of ${todo.length} drawn and checked...`,97+2*done/todo.length);
+    } }));
   }
   let md=base, n=0;
   const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);
@@ -1156,7 +1175,7 @@ async function imageModels(){
     found=(d.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes('generateContent')).map(m=>m.name.replace('models/','')).filter(n=>/image|nano-banana/i.test(n)&&!/imagen|embedding|tts|live/i.test(n));
     const ver=n=>parseFloat((n.match(/(\d+(?:\.\d+)?)/)||[0,0])[1]); found.sort((a,b)=>(/preview|exp/.test(a)-/preview|exp/.test(b))||ver(b)-ver(a));
   }catch(e){}
-  return imageModelList=[...new Set([...found,'gemini-3.1-flash-image','gemini-nano-banana-2.1','gemini-2.5-flash-image'])];
+  return imageModelList=found;
 }
 async function drawIllustration(item,facts,feedback){
   const prompt=`Create a precise medical textbook illustration for medical students.
@@ -1166,7 +1185,9 @@ ${facts.slice(0,1800)}
 ${feedback?`\nA reviewer rejected the previous version for these problems; fix all of them:\n${feedback}\n`:''}
 Style: clean, professional textbook plate in the manner of Netter or Gray's Anatomy schematics; white background; anatomically correct shapes, proportions and spatial relations; clear, restrained colour coding. Do not include any text, letters, numbers, labels, arrows with text, or watermarks in the image.`;
   let last;
-  for(const m of await imageModels()){
+  const models=await imageModels();
+  if(!models.length) throw new Error('no image-generation model is available on this key');
+  for(const m of models){
     try{
       const d=await (await api('/v1beta/models/'+encodeURIComponent(m)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{responseModalities:['TEXT','IMAGE']}})})).json();
       const part=(d.candidates?.[0]?.content?.parts||[]).find(p=>(p.inlineData||p.inline_data)&&/^image\//.test((p.inlineData||p.inline_data).mimeType||(p.inlineData||p.inline_data).mime_type||''));
