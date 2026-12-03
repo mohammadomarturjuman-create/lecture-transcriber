@@ -620,31 +620,32 @@ function parseSegs(txt){
 /* prompts */
 function transcriptPrompt(rangeNote,withFrames){
   const precise=$('quality').value==='precise', orig=precise||$('keepOrig').checked, spk=$('speakers').checked;
-  return `You are an expert medical transcriber and interpreter. The recording switches freely between English, French, Lebanese Arabic and Egyptian Arabic, often inside one sentence. Accuracy of every word is the priority.
+  return `You are an expert medical transcriber and interpreter. The recording may be in English only, or may switch between English, French, Lebanese Arabic and Egyptian Arabic. Do not assume that any language other than the one you actually hear is present. Faithfulness to what is actually said is the priority.
 
 Task: ${rangeNote} Then translate it faithfully into English.
 
 How to work:
 1. Listen to the whole clip carefully before writing. ${orig?'First write the exact words as spoken in "original", then translate that wording into "english".':'Write the exact meaning of what is said in "english".'}
-2. Capture every word that is spoken. Do not summarise, shorten, paraphrase, skip, reorder or merge anything. Omit only pure hesitation sounds (uh, um, eh, euh) and false starts that are immediately repeated.
+2. Capture every word that is spoken, and only words that are spoken. Never invent, complete, guess or add words, sentences or terms that are not audible in this clip, even if they would make sense. Do not summarise, shorten, paraphrase, skip, reorder or merge anything. Omit only pure hesitation sounds (uh, um, eh, euh) and false starts that are immediately repeated.
 3. Arabic dialect: write it exactly as spoken in Lebanese or Egyptian dialect (for example هيدا، شو، هلق، إزاي، دلوقتي، كده), never converted to Modern Standard Arabic. Use Arabic script for Arabic words.
 4. English or French words spoken inside an Arabic sentence stay in Latin script, spelled correctly (for example "الـ heart failure", "el tension artérielle").
 5. Medical and scientific terms, drug names, eponyms, abbreviations, numbers, units and doses must be spelled and written exactly and correctly (standard medical English spelling, generic drug names as said).
-6. When a word is hard to hear, decide on the most likely word from the sound and the medical context and write it normally. Never add question marks, brackets, notes or comments about uncertainty.
+6. When a word is partly unclear, write the word that best matches the sound, using medical context only to choose its spelling. If a word or passage cannot be heard at all, leave it out; never fill it in. Never add question marks, brackets, notes or comments about uncertainty.
+8. The user's context, slide images and your medical knowledge may only be used to spell words that are actually spoken. Never insert a term, name or sentence from them that the speaker did not say.
 7. Skip silence, noise and fully inaudible stretches without marking them. If the clip has no speech, return an empty list.
 
 Output fields for each segment of one to three sentences:
 - "t": start time as M:SS from the start of THIS audio clip.
-- "original": ${orig?'the exact spoken words in their spoken language and script.':'empty string.'}
+- "original": ${orig?'the exact spoken words in the language actually used. If the segment was spoken in English, copy the English words; never translate English speech into Arabic or French.':'empty string.'}
 - "english": a complete, faithful English translation of that segment. English that was spoken in English stays word for word. French and Arabic medical terms take their standard English form (for example "insuffisance cardiaque" becomes "heart failure").
-- "lang": one of "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed".
+- "lang": the language actually spoken in the segment: "en", "fr", "ar-lb", "ar-eg", "ar", or "mixed" (only when two languages are really used in the segment).
 - "speaker": ${spk?'a consistent label such as "Lecturer", "Student 1", or "Speaker 2".':'empty string.'}
 ${$('ctx').value.trim()?'\nContext from the user (use it for names, spellings and terminology):\n'+$('ctx').value.trim()+'\n':''}
-${withFrames?`\nVIDEO FRAMES: images from the lecture video are attached, each preceded by its time in this clip. Use any text on the slides to spell names, terms and drugs correctly in the transcript. Also return "slides": one entry per distinct slide or board shown, with "t" (time) and "text" (the slide's title and content in concise English: headings, bullet points, labels, tables as rows, numbers and doses exactly). Skip frames that show only the lecturer, the audience or a blank screen.\n`:''}
+${withFrames?`\nVIDEO FRAMES: images from the lecture video are attached, each preceded by its time in this clip. Use slide text only to spell names, terms and drugs that the speaker actually says; never copy slide text into the transcript. Also return "slides": one entry per distinct slide or board shown, with "t" (time) and "text" (the slide's title and content in concise English: headings, bullet points, labels, tables as rows, numbers and doses exactly). Skip frames that show only the lecturer, the audience or a blank screen.\n`:''}
 Return only JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]${withFrames?',"slides":[{"t":"0:00","text":""}]':''}}`;
 }
 const STYLES={
-  lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable), "Terminology" (term, meaning, and the original French or Arabic phrase if one was used).`,
+  lecture:`Produce precise study notes for a medical student, suitable for exam revision. Sections: "Overview" (3-5 sentences), "Key concepts" (structured with sub-headings that follow the lecture's own sequence, including definitions, mechanisms, pathophysiology, clinical features, investigations, management, numbers and doses exactly as stated), "Tables" (only where the content compares items, e.g. differentials or drug classes), "High-yield points and lecturer emphasis" (anything the lecturer stressed, repeated, or flagged as examinable), "Terminology" (term and its meaning, as a two-column table).`,
   meeting:`Produce formal meeting minutes. Sections: "Summary", "Attendees mentioned", "Discussion by topic", "Decisions", "Action items" (owner, task, deadline if stated).`,
   interview:`Produce a research interview summary. Sections: "Summary", "Participant background", "Main themes" (each with supporting points and short paraphrased evidence), "Notable statements".`,
   general:`Produce clear, well-organised notes. Sections: "Summary", "Main points" (in the order discussed, with sub-points), "Details worth keeping", "Action items or follow-ups".`
@@ -659,7 +660,8 @@ Writing quality:
 - Every statement must be medically accurate according to standard textbooks (for example Guyton and Hall, Ganong, Gray's Anatomy, Robbins, Harrison's). If the transcript contains an obvious mistranscription or a slip (a wrong number, a garbled term, an impossible value), write the correct standard fact. Do not add topics that the lecture did not cover.
 - Explain mechanisms as clear cause-and-effect steps.
 - Write numbers, units and symbols as plain text (37 °C, ±, ≥, →, μm). Never use LaTeX, dollar signs or backslash commands.
-- In a terminology table, include only real medical terms. Add an original French or Arabic phrase only when the lecturer actually used a genuine French or Arabic term for it; otherwise leave that cell empty or omit the column. Never include transliterated slang or filler words. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
+- Write the notes entirely in English. Do not include French or Arabic words, transliterations or an "original phrase" column.
+- Include only content that is supported by the transcript. Never add terms, examples or phrases that the lecturer did not say. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
 ${$('ctx').value.trim()?'\nContext: '+$('ctx').value.trim()+'\n':''}
 ${slides.length?`\nThe lecture was a video. Below the transcript is the text of the slides that were shown. Use the transcript as the main source and add slide content (headings, definitions, tables, figures, drug names and doses) where it is relevant and not already covered. Do not mention slides or the video in the notes.\n`:''}
 TRANSCRIPT:
@@ -735,6 +737,23 @@ async function processJob(){
     try{
       const txt=await generate(parts,true,label);
       const res=parseResult(txt);
+      if(j.mode==='split'&&$('quality').value==='precise'&&(res.segments||[]).length){
+        try{
+          const draft=JSON.stringify({segments:res.segments.map(s=>({t:s.t,speaker:s.speaker||'',lang:s.lang||'',original:s.original||'',english:s.english||''}))});
+          const chk=parseResult(await generate([parts[0],{text:`Below is a draft transcript of this audio clip. Listen to the entire clip again, carefully, and correct the draft:
+- Remove every word, phrase or sentence that is not actually spoken in the audio (including anything that looks invented, guessed, or taken from context).
+- Correct misheard words, names, numbers and medical terms so they match what is said.
+- Add any speech that the draft missed, at the right time.
+- Correct "lang" so it is the language actually spoken, and keep "original" as the exact spoken words (English speech stays in English).
+- Keep the same JSON format, times measured from the start of this clip, and the same English translation style.
+Return only the corrected JSON: {"segments":[{"t":"0:00","speaker":"","lang":"en","original":"","english":""}]}
+
+DRAFT:
+${draft}`}],true,label+' (second listen)'));
+          const fixed=(chk.segments||[]).filter(s=>s&&(s.english||s.original));
+          if(fixed.length>=Math.max(1,res.segments.length*0.5)) res.segments=fixed;
+        }catch(e){ if(e.message==='cancelled') throw e; }
+      }
       j.slides[i]=(res.slides||[]).filter(s=>s&&s.text).map(s=>({t:fmt(toSec(s.t)+offset),text:String(s.text)}));
       slides=Object.keys(j.slides).sort((x,y)=>x-y).flatMap(k=>j.slides[k]);
       let got=(res.segments||[]).filter(s=>s&&(s.english||s.original));
@@ -805,7 +824,7 @@ async function makeNotesText(){
     const draft=notesMd;
     try{
       const reviewed=cleanNotes(await generate([{text:`You are a senior medical lecturer reviewing a student's study notes made from a lecture transcript. Return the complete corrected notes in the same Markdown structure.
-Fix: factual errors against standard medical textbooks; numbers, units and values that are wrong or implausible; vague, garbled or incomprehensible sentences (rewrite them clearly); explanations that skip a step; inconsistent terminology; LaTeX or code formatting (use plain text symbols such as 37 °C and ±); terminology rows whose "original phrase" is not a real French or Arabic medical term (remove that phrase).
+Fix: factual errors against standard medical textbooks; numbers, units and values that are wrong or implausible; vague, garbled or incomprehensible sentences (rewrite them clearly); explanations that skip a step; inconsistent terminology; LaTeX or code formatting (use plain text symbols such as 37 °C and ±); any French or Arabic words, transliterations or "original phrase" columns (remove them; the notes must be entirely in English); any statement, term or example that is not supported by the transcript (remove it).
 Keep: every topic, fact, table and heading that is correct; the lecturer's emphasis; formal academic English. Do not add new topics, questions, notes about corrections, or timestamps. Output only the corrected Markdown notes.
 
 TRANSCRIPT (for checking what was said):
@@ -984,17 +1003,26 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
   if(!pools.some(p=>p.length)){ status(PX?'No suitable figures were found in the literature sources.':'Figures need the Netlify version of the app (lecture-transcriber-and-note-taker.netlify.app).',100); return; }
   status('Finding figures: choosing the most relevant ones...',97);
   const listing=plan.map((p,i)=>`NEED ${i}: ${p.need}\n`+pools[i].map((c,k)=>`  [${i}.${k}] ${c.caption.slice(0,480)} (Article: ${c.title.slice(0,140)}; ${c.journal} ${c.year})`).join('\n')).join('\n\n');
-  const sel=JSON.parse((await generate([{text:`For each NEED, choose the single candidate figure whose caption shows that it directly illustrates the needed concept and would teach it well to a medical student. Accept only teaching-quality figures of the concept itself: schematic diagrams of mechanisms or pathways, anatomical drawings, normal or pathological histology, or characteristic clinical imaging. Reject figures that report study results (bar or line charts of outcomes, survival curves, forest plots, tables), patient-selection flow charts, figures from unrelated experiments or animal models, and multi-panel figures where only a small part is relevant. If no candidate qualifies, use null.
-Also write a one-sentence English caption that is faithful to the original caption and does not add facts.
-Return only JSON: {"choices":[{"need":0,"pick":"0.3","caption":""}]}
+  const sel=JSON.parse((await generate([{text:`For each NEED, rank up to 3 candidate figures (best first) whose captions show that it directly illustrates the needed concept and would teach it well to a medical student. Accept only teaching-quality figures of the concept itself: schematic diagrams of mechanisms or pathways, anatomical drawings, normal or pathological histology, or characteristic clinical imaging. Reject figures that report study results (bar or line charts of outcomes, survival curves, forest plots, tables), patient-selection flow charts, figures from unrelated experiments or animal models, and multi-panel figures where only a small part is relevant. If no candidate qualifies, return an empty list for that need.
+For each ranked candidate, also write a one-sentence English caption that is faithful to its original caption and does not add facts.
+Return only JSON: {"choices":[{"need":0,"ranked":[{"pick":"0.3","caption":""},{"pick":"0.1","caption":""}]}]}
 
 ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').choices||[];
-  let picks=sel.map(s=>{ if(s.pick==null) return null; const [i,k]=String(s.pick).split('.').map(Number); const c=pools[i]&&pools[i][k]; return c?{i,c,caption:s.caption||c.caption.slice(0,200)}:null; }).filter(Boolean);
-  if(!picks.length){ status('No literature figure matched these notes closely enough, so none were added.',100); return; }
-  picks=await Promise.all(picks.map(async p=>p.c.src==='Europe PMC'?{...p,c:await resolvePmcImage(p.c)}:p));
+  /* ranked choices: take the first one whose image actually loads */
+  const ranked=sel.map(s=>({need:+s.need,list:(s.ranked||(s.pick!=null?[{pick:s.pick,caption:s.caption}]:[])).map(r=>{const [i,k]=String(r.pick).split('.').map(Number);const c=pools[i]&&pools[i][k];return c?{i,c,caption:r.caption||c.caption.slice(0,200)}:null}).filter(Boolean)})).filter(r=>r.list.length);
+  if(!ranked.length){ status('No literature figure matched these notes closely enough, so none were added.',100); return; }
+  status('Finding figures: loading the images...',97.5);
+  let picks=[]; const imgs=[];
+  await Promise.all(ranked.map(async r=>{
+    for(let cand of r.list){
+      if(cand.c.src==='Europe PMC') cand={...cand,c:await resolvePmcImage(cand.c)};
+      const im=PX?await imageBytes([cand.c.img,...cand.c.fallbacks],900):true;
+      if(im){ picks.push(cand); imgs.push(im); return; }
+    }
+  }));
+  if(!picks.length){ status('Matching figures were found, but their images could not be loaded. Try "Find figures" again later.',100); return; }
   if(PX){
     status('Finding figures: checking each image...',98);
-    const imgs=await Promise.all(picks.map(p=>imageBytes([p.c.img,...p.c.fallbacks],900)));
     const parts=[]; const idx=[];
     picks.forEach((p,n)=>{ if(imgs[n]){ idx.push(n); parts.push({text:`IMAGE ${n}: intended to show: ${plan[p.i].need}`},{inline_data:{mime_type:'image/jpeg',data:''}}); parts[parts.length-1]._b=imgs[n].bytes; } });
     for(const pt of parts) if(pt._b){ pt.inline_data.data=await b64(pt._b); delete pt._b; }
