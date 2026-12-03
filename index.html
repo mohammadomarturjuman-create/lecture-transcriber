@@ -522,12 +522,12 @@ function modelChain(){
   const known=[...$('model').options].map(o=>o.value);
   return [sel,...FALLBACKS.filter(m=>m!==sel&&(known.includes(m)||FALLBACKS.includes(m)))].filter(m=>!deadModels.has(m)||m===sel);
 }
-function genConfig(model,json,fast){
+function genConfig(model,json,fast,label){
   const precise=$('quality').value==='precise', g3=!/2\.5|2\.0|1\.5/.test(model);
   const g={maxOutputTokens:65536,...(json?{responseMimeType:'application/json'}:{})};
   if(!g3) g.temperature=0; /* Gemini 3 models are tuned for their default temperature; lowering it can cause repetition */
   if(!noThink.has(model)){
-    const deep=precise&&json;
+    const deep=precise&&(json?label!=='Figures':true);
     if(!g3) g.thinkingConfig={thinkingBudget:deep?4096:(/pro/.test(model)?128:(fast?0:1024))};
     else g.thinkingConfig={thinkingLevel:deep?'high':(fast?'minimal':'low')};
   }
@@ -554,7 +554,7 @@ async function generate(parts,json,label,onText){
     for(const model of modelChain()){
       if(abort?.signal.aborted) throw new Error('cancelled');
       try{
-        const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:genConfig(model,json,!onText)});
+        const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:genConfig(model,json,!onText,label)});
         const m=encodeURIComponent(model), opt={method:'POST',headers:{'Content-Type':'application/json'},body};
         if(onText) return await readStream(await api('/v1beta/models/'+m+':streamGenerateContent?alt=sse',opt),onText);
         const d=await (await api('/v1beta/models/'+m+':generateContent',opt)).json();
@@ -653,7 +653,13 @@ function notesPrompt(){
   const t=segments.map(s=>`${s.speaker?s.speaker+': ':''}${s.english}`).join('\n');
   return `Below is an English transcript, translated from a recording in mixed English, French and Arabic. ${STYLES[$('style').value]}
 
-Requirements: be precise and complete. Do not invent facts that are not in the transcript. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
+Requirements: be precise and complete. Do not invent facts that are not in the transcript.
+Writing quality:
+- Write clear, complete, grammatical sentences that a student can understand without having heard the lecture. Never copy garbled, broken or half-finished phrases from the transcript; work out what the lecturer meant and state it properly.
+- Every statement must be medically accurate according to standard textbooks (for example Guyton and Hall, Ganong, Gray's Anatomy, Robbins, Harrison's). If the transcript contains an obvious mistranscription or a slip (a wrong number, a garbled term, an impossible value), write the correct standard fact. Do not add topics that the lecture did not cover.
+- Explain mechanisms as clear cause-and-effect steps.
+- Write numbers, units and symbols as plain text (37 °C, ±, ≥, →, μm). Never use LaTeX, dollar signs or backslash commands.
+- In a terminology table, include only real medical terms. Add an original French or Arabic phrase only when the lecturer actually used a genuine French or Arabic term for it; otherwise leave that cell empty or omit the column. Never include transliterated slang or filler words. Preserve every number, dose, value and name exactly. Do not include any timestamps or time references. Do not add questions, requests for clarification, notes about unclear audio, or comments about the transcript itself; write only the content. Write in formal academic English. Use Markdown headings, bullet lists and tables. Start with a level-1 heading giving a short descriptive title.
 ${$('ctx').value.trim()?'\nContext: '+$('ctx').value.trim()+'\n':''}
 ${slides.length?`\nThe lecture was a video. Below the transcript is the text of the slides that were shown. Use the transcript as the main source and add slide content (headings, definitions, tables, figures, drug names and doses) where it is relevant and not already covered. Do not mention slides or the video in the notes.\n`:''}
 TRANSCRIPT:
@@ -770,7 +776,15 @@ async function start(resume){
     if(job) $('resume').hidden=false;
   }finally{$('go').disabled=!file;$('cancel').hidden=true;abort=null}
 }
+function deLatex(s){
+  return s.replace(/\$\$?([^$\n]{1,160}?)\$\$?/g,(m,x)=>/[\\^_{}]/.test(x)?x:m)
+    .replace(/\\text\{([^}]*)\}/g,'$1').replace(/\\mathrm\{([^}]*)\}/g,'$1').replace(/\\(?:textbf|mathbf)\{([^}]*)\}/g,'$1')
+    .replace(/\^\s*\\?circ\s*/g,' °').replace(/\\circ/g,'°').replace(/\\pm/g,'±').replace(/\\times/g,'×').replace(/\\geq?/g,'≥').replace(/\\leq?/g,'≤')
+    .replace(/\\(?:right)?arrow|\\to\b/g,'→').replace(/\\leftarrow/g,'←').replace(/\\mu/g,'μ').replace(/\\alpha/g,'α').replace(/\\beta/g,'β').replace(/\\gamma/g,'γ').replace(/\\Delta/g,'Δ').replace(/\\approx/g,'≈').replace(/\\%/g,'%').replace(/\\,/g,' ')
+    .replace(/\^\{([^}]*)\}/g,'$1').replace(/_\{([^}]*)\}/g,'$1').replace(/ +°/g,' °').replace(/(\d) ?° ?C/g,'$1 °C');
+}
 function cleanNotes(md){
+  md=deLatex(md);
   md=md.replace(/[ \t]*[\[(](?:at |from |around )?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\s*[-\u2013]\s*(?:\d{1,2}:)?\d{1,2}:\d{2})?[\])]/g,'');
   md=md.replace(/\s*\[(?:\?|inaudible|unclear)\]/gi,'');
   md=md.replace(/^(#{1,6})\s*(?:questions? to verify|unclear (?:passages|points|items)|points? to (?:clarify|verify)|items? to verify|clarifications?(?: needed)?|open questions)\b[^\n]*\n[\s\S]*?(?=^#{1,6}\s|(?![\s\S]))/gim,'');
@@ -783,8 +797,26 @@ async function makeNotes(){
 }
 async function makeNotesText(){
   $('notes').innerHTML='';let pending=false;
-  notesMd=cleanNotes(await generate([{text:notesPrompt()}],false,'Notes',txt=>{notesMd=cleanNotes(txt);if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}}));
+  const live=txt=>{notesMd=cleanNotes(txt);if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}};
+  notesMd=cleanNotes(await generate([{text:notesPrompt()}],false,'Notes',live));
   renderNotes();
+  if($('quality').value==='precise'){
+    status('Reviewing the notes for accuracy and clarity...',93);
+    const draft=notesMd;
+    try{
+      const reviewed=cleanNotes(await generate([{text:`You are a senior medical lecturer reviewing a student's study notes made from a lecture transcript. Return the complete corrected notes in the same Markdown structure.
+Fix: factual errors against standard medical textbooks; numbers, units and values that are wrong or implausible; vague, garbled or incomprehensible sentences (rewrite them clearly); explanations that skip a step; inconsistent terminology; LaTeX or code formatting (use plain text symbols such as 37 °C and ±); terminology rows whose "original phrase" is not a real French or Arabic medical term (remove that phrase).
+Keep: every topic, fact, table and heading that is correct; the lecturer's emphasis; formal academic English. Do not add new topics, questions, notes about corrections, or timestamps. Output only the corrected Markdown notes.
+
+TRANSCRIPT (for checking what was said):
+${segments.map(s=>s.english).join('\n').slice(0,180000)}
+
+NOTES TO REVIEW:
+${draft}`}],false,'Review',live));
+      if(reviewed.length>draft.length*0.6) notesMd=reviewed; else notesMd=draft;
+    }catch(e){ if(e.message==='cancelled') throw e; notesMd=draft; }
+    renderNotes();
+  }
 }
 $('go').onclick=()=>start(false);
 $('resume').onclick=()=>start(true);
@@ -826,7 +858,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelect
 
 /* ===== Figures from the medical literature (Open-i by the US National Library of Medicine, and Europe PMC) ===== */
 const PX = /netlify\.app$/i.test(location.hostname) ? location.origin + '/proxy' : (store.get('lt_px')||null);
-const PROXY_MAP = [['https://openi.nlm.nih.gov/','/openi/'],['https://www.ebi.ac.uk/europepmc/webservices/rest/','/epmc-api/'],['https://europepmc.org/','/epmc/'],['https://www.ncbi.nlm.nih.gov/','/ncbi/'],['https://pmc.ncbi.nlm.nih.gov/','/pmc/']];
+const PROXY_MAP = [['https://openi.nlm.nih.gov/','/openi/'],['https://www.ebi.ac.uk/europepmc/webservices/rest/','/epmc-api/'],['https://europepmc.org/','/epmc/'],['https://www.ncbi.nlm.nih.gov/','/ncbi/'],['https://pmc.ncbi.nlm.nih.gov/','/pmc/'],['https://cdn.ncbi.nlm.nih.gov/','/ncbicdn/']];
 const viaProxy = u => { if(!PX) return u; for(const [a,b] of PROXY_MAP) if(u.startsWith(a)) return PX + b + u.slice(a.length); return u; };
 async function fetchT(url, ms=20000, as='json'){
   const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(),ms);
@@ -868,11 +900,23 @@ async function searchEPMC(q){
       let href=g.getAttributeNS('http://www.w3.org/1999/xlink','href')||g.getAttribute('xlink:href')||''; if(!href) continue;
       const file=/\.(jpe?g|png|gif)$/i.test(href)?href:href+'.jpg';
       const cap=((fig.querySelector('label')||{}).textContent||'')+' '+((fig.querySelector('caption')||{}).textContent||'');
-      out.push({src:'Europe PMC',img:`https://europepmc.org/articles/${r.pmcid}/bin/${file}`,fallbacks:[`https://www.ncbi.nlm.nih.gov/pmc/articles/${r.pmcid}/bin/${file}`,`https://pmc.ncbi.nlm.nih.gov/articles/${r.pmcid}/bin/${file}`],
+      out.push({src:'Europe PMC',file,img:`https://europepmc.org/articles/${r.pmcid}/bin/${file}`,fallbacks:[`https://www.ncbi.nlm.nih.gov/pmc/articles/${r.pmcid}/bin/${file}`,`https://pmc.ncbi.nlm.nih.gov/articles/${r.pmcid}/bin/${file}`],
         caption:cap.replace(/\s+/g,' ').trim(),title:r.title||'',journal:(r.journalInfo&&r.journalInfo.journal&&r.journalInfo.journal.title)||'',year:r.pubYear||'',authors:r.authorString||'',pmcid:r.pmcid,license:lic});
     }
   }));
   return out;
+}
+/* PubMed Central keeps figures at unpredictable addresses: read the article page and take the real one */
+const pmcPages={};
+async function resolvePmcImage(c){
+  if(!c.pmcid||!c.file) return c;
+  try{
+    const html=await (pmcPages[c.pmcid]||=fetchT(`https://pmc.ncbi.nlm.nih.gov/articles/${c.pmcid}/`,25000,'text'));
+    const base=c.file.replace(/\.(jpe?g|png|gif|tiff?)$/i,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const m=html.match(new RegExp(`https://cdn\\.ncbi\\.nlm\\.nih\\.gov/pmc/blobs/[^"'\\s)]+/${base}\\.(?:jpe?g|png|gif)`,'i'));
+    if(m) return {...c,img:m[0],fallbacks:[c.img,...c.fallbacks]};
+  }catch(e){}
+  return c;
 }
 async function imageBytes(urls,maxW=1400){
   for(const u of urls){
@@ -900,7 +944,7 @@ function licFmt(s){
 function figureHtml(n,c,caption){
   const link=c.pmcid?`https://pmc.ncbi.nlm.nih.gov/articles/${c.pmcid}/`:'';
   const lic=licFmt(c.license);
-  const fb=[...c.fallbacks,...(PX?[viaProxy(c.img),...c.fallbacks.map(viaProxy)]:[])];
+  const fb=[...(PX?[viaProxy(c.img)]:[]),...c.fallbacks,...(PX?c.fallbacks.map(viaProxy):[])];
   return `<figure class="lit-fig" data-src="${esc(c.img)}"><img src="${esc(c.img)}" data-fallback="${esc(fb.join('|'))}" alt="${esc(caption)}" loading="lazy"><figcaption><b>Figure ${n}.</b> ${esc(caption)} <span class="src">Source: ${esc(shortCite(c))}.${lic?' Licence: '+esc(lic)+'.':''} Via ${esc(c.src)}.${link?` <a href="${esc(link)}" target="_blank" rel="noopener">View article</a>`:''}</span></figcaption></figure>`;
 }
 function insertFigure(md,heading,html){
@@ -947,6 +991,7 @@ Return only JSON: {"choices":[{"need":0,"pick":"0.3","caption":""}]}
 ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').choices||[];
   let picks=sel.map(s=>{ if(s.pick==null) return null; const [i,k]=String(s.pick).split('.').map(Number); const c=pools[i]&&pools[i][k]; return c?{i,c,caption:s.caption||c.caption.slice(0,200)}:null; }).filter(Boolean);
   if(!picks.length){ status('No literature figure matched these notes closely enough, so none were added.',100); return; }
+  picks=await Promise.all(picks.map(async p=>p.c.src==='Europe PMC'?{...p,c:await resolvePmcImage(p.c)}:p));
   if(PX){
     status('Finding figures: checking each image...',98);
     const imgs=await Promise.all(picks.map(p=>imageBytes([p.c.img,...p.c.fallbacks],900)));
@@ -958,9 +1003,9 @@ ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').ch
       try{
         const chk=JSON.parse((await generate(parts,true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').checks||[];
         const ok=new Set(chk.filter(c=>c.ok).map(c=>+c.image));
-        picks=picks.filter((p,n)=>imgs[n]?ok.has(n):true);
-      }catch(e){}
-    }
+        picks=picks.filter((p,n)=>imgs[n]&&ok.has(n));
+      }catch(e){ picks=picks.filter((p,n)=>imgs[n]); }
+    }else picks=[];
   }
   let md=base, n=0;
   const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);

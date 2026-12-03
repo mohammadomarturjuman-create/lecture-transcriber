@@ -4,3 +4,4 @@
 /proxy/epmc/*      https://europepmc.org/:splat                           200
 /proxy/ncbi/*      https://www.ncbi.nlm.nih.gov/:splat                    200
 /proxy/pmc/*       https://pmc.ncbi.nlm.nih.gov/:splat                    200
+/proxy/ncbicdn/*   https://cdn.ncbi.nlm.nih.gov/:splat                    200
