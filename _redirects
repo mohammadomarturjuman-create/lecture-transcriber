@@ -1,0 +1,6 @@
+# Relay for the figures feature: lets the app reach these public medical-literature services from the browser
+/proxy/openi/*     https://openi.nlm.nih.gov/:splat                       200
+/proxy/epmc-api/*  https://www.ebi.ac.uk/europepmc/webservices/rest/:splat 200
+/proxy/epmc/*      https://europepmc.org/:splat                           200
+/proxy/ncbi/*      https://www.ncbi.nlm.nih.gov/:splat                    200
+/proxy/pmc/*       https://pmc.ncbi.nlm.nih.gov/:splat                    200

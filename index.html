@@ -145,6 +145,10 @@ textarea{min-height:84px;resize:vertical}
 .modal[hidden]{display:none}
 .sheet{background:var(--card);border-radius:16px;padding:20px;width:min(640px,100%);max-height:90vh;display:flex;flex-direction:column}
 .sheet textarea{flex:1;min-height:40vh;font-size:15px}
+.lit-fig{margin:18px 0 22px;padding:14px;border:1px solid var(--rule);border-radius:14px;background:light-dark(#fff,#f4f7f7)}
+.lit-fig img{display:block;max-width:100%;max-height:520px;margin:0 auto;border-radius:6px}
+.lit-fig figcaption{font-size:14px;color:light-dark(#2a3a42,#2a3a42);margin-top:10px;line-height:1.5}
+.lit-fig .src{display:block;font-size:12.5px;color:#5b6870;margin-top:4px}
 /* features, faq, footer */
 .features{padding:clamp(48px,7vw,88px) 0}
 .fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
@@ -245,6 +249,8 @@ textarea{min-height:84px;resize:vertical}
           <option value="general">General notes</option>
         </select>
 
+        <label class="check"><input id="addFigs" type="checkbox" checked> Add figures from peer-reviewed medical literature (Open-i by the US National Library of Medicine, and Europe PMC)</label>
+
         <details class="adv">
           <summary>Advanced settings</summary>
           <label for="model">Model</label>
@@ -324,6 +330,7 @@ textarea{min-height:84px;resize:vertical}
           <button class="btn ghost" id="copyTrans" type="button">Copy transcript</button>
           <button class="btn ghost" id="dlMd" type="button">Download .md</button>
           <button class="btn ghost" id="dlTxt" type="button">Download transcript .txt</button>
+          <button class="btn ghost" id="figsBtn" type="button">Find figures</button>
           <button class="btn ghost" id="regen" type="button">Regenerate notes</button>
         </div>
       </div>
@@ -771,6 +778,10 @@ function cleanNotes(md){
 }
 async function makeNotes(){
   status('Writing structured notes (they appear as they are written)...',92);
+  await makeNotesText();
+  if($('addFigs').checked){ try{ await addFigures(); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); status('Notes are ready. Figures were skipped: '+e.message,100); } }
+}
+async function makeNotesText(){
   $('notes').innerHTML='';let pending=false;
   notesMd=cleanNotes(await generate([{text:notesPrompt()}],false,'Notes',txt=>{notesMd=cleanNotes(txt);if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;renderNotes()})}}));
   renderNotes();
@@ -778,6 +789,12 @@ async function makeNotes(){
 $('go').onclick=()=>start(false);
 $('resume').onclick=()=>start(true);
 $('cancel').onclick=()=>abort?.abort();
+$('figsBtn').onclick=async()=>{
+  if(!notesMd||abort) return;
+  abort=new AbortController();
+  try{await addFigures()}catch(e){status('Figures: '+e.message,null,true)}finally{abort=null}
+};
+['addFigs'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null)$(id).checked=v==='1';$(id).addEventListener('change',()=>store.set('lt_'+id,$(id).checked?'1':'0'))});
 $('regen').onclick=async()=>{
   if(!segments.length||abort) return;
   abort=new AbortController();
@@ -805,6 +822,169 @@ function renderNotes(){
 }
 $('segs').onclick=e=>{const b=e.target.closest('.t');if(!b)return;const p=$('player');if(!p.src)return;p.currentTime=toSec(segments[b.dataset.i].t);p.play().catch(()=>{})};
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===t));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id===t.dataset.v))});
+
+
+/* ===== Figures from the medical literature (Open-i by the US National Library of Medicine, and Europe PMC) ===== */
+const PX = /netlify\.app$/i.test(location.hostname) ? location.origin + '/proxy' : (store.get('lt_px')||null);
+const PROXY_MAP = [['https://openi.nlm.nih.gov/','/openi/'],['https://www.ebi.ac.uk/europepmc/webservices/rest/','/epmc-api/'],['https://europepmc.org/','/epmc/'],['https://www.ncbi.nlm.nih.gov/','/ncbi/'],['https://pmc.ncbi.nlm.nih.gov/','/pmc/']];
+const viaProxy = u => { if(!PX) return u; for(const [a,b] of PROXY_MAP) if(u.startsWith(a)) return PX + b + u.slice(a.length); return u; };
+async function fetchT(url, ms=20000, as='json'){
+  const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(),ms);
+  try{ const r=await fetch(viaProxy(url),{signal:ctl.signal}); if(!r.ok) throw new Error('HTTP '+r.status); return as==='json'?await r.json():as==='text'?await r.text():await r.blob(); }
+  finally{ clearTimeout(to); }
+}
+const OPENI_TYPE={diagram:'g',microscopy:'mc',xray:'x',ct:'c',mri:'m',ultrasound:'u',photo:'p'};
+const kw = s => new Set(String(s||'').toLowerCase().match(/[a-z0-9]{3,}/g)||[]);
+const overlap = (a,b) => { let n=0; for(const w of a) if(b.has(w)) n++; return n; };
+async function searchOpenI(q,type){
+  const out=[];
+  for(const extra of [type&&OPENI_TYPE[type]?'&it='+OPENI_TYPE[type]:'','']){
+    let d; try{ d=await fetchT(`https://openi.nlm.nih.gov/api/search?query=${encodeURIComponent(q)}&m=1&n=12&coll=pmc${extra}`); }catch(e){ continue; }
+    for(const it of (d&&d.list)||[]){
+      const img=it.imgLarge||it.imgGrid150||it.imgThumb; const cap=(it.image&&it.image.caption)||it.caption||'';
+      if(!img||!cap) continue;
+      out.push({src:'Open-i, US National Library of Medicine',img:/^https?:/.test(img)?img:'https://openi.nlm.nih.gov'+img,fallbacks:[],caption:String(cap).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim(),
+        title:String(it.title||(it.journal_title?'':'')).replace(/<[^>]+>/g,''),journal:it.journal_title||it.journal_abbr||'',year:(it.journal_date&&it.journal_date.year)||it.year||'',authors:it.authors||'',pmcid:it.pmcid||'',license:it.licenseType||it.license||''});
+    }
+    if(out.length) break;
+  }
+  return out;
+}
+async function searchEPMC(q){
+  const base='https://www.ebi.ac.uk/europepmc/webservices/rest/search?resultType=core&format=json&pageSize=4&query=';
+  let res=[];
+  for(const qq of [`(${q}) AND OPEN_ACCESS:y AND HAS_FT:y AND IN_EPMC:y AND PUB_TYPE:"review"`,`(${q}) AND OPEN_ACCESS:y AND HAS_FT:y AND IN_EPMC:y`]){
+    try{ const d=await fetchT(base+encodeURIComponent(qq)); res=((d.resultList||{}).result||[]).filter(r=>r.pmcid); }catch(e){ res=[]; }
+    if(res.length) break;
+  }
+  const out=[];
+  await Promise.all(res.slice(0,3).map(async r=>{
+    let xml; try{ xml=await fetchT(`https://www.ebi.ac.uk/europepmc/webservices/rest/${r.pmcid}/fullTextXML`,25000,'text'); }catch(e){ return; }
+    const doc=new DOMParser().parseFromString(xml,'application/xml');
+    const L=doc.querySelector('license'), lhref=L&&(L.getAttributeNS('http://www.w3.org/1999/xlink','href')||L.getAttribute('xlink:href')||(L.querySelector('ext-link')&&(L.querySelector('ext-link').getAttributeNS('http://www.w3.org/1999/xlink','href'))));
+    const lic=(lhref&&/creativecommons/.test(lhref)?lhref:'')||r.license||(L&&L.getAttribute('license-type'))||'';
+    for(const fig of doc.querySelectorAll('fig')){
+      const g=fig.querySelector('graphic'); if(!g) continue;
+      let href=g.getAttributeNS('http://www.w3.org/1999/xlink','href')||g.getAttribute('xlink:href')||''; if(!href) continue;
+      const file=/\.(jpe?g|png|gif)$/i.test(href)?href:href+'.jpg';
+      const cap=((fig.querySelector('label')||{}).textContent||'')+' '+((fig.querySelector('caption')||{}).textContent||'');
+      out.push({src:'Europe PMC',img:`https://europepmc.org/articles/${r.pmcid}/bin/${file}`,fallbacks:[`https://www.ncbi.nlm.nih.gov/pmc/articles/${r.pmcid}/bin/${file}`,`https://pmc.ncbi.nlm.nih.gov/articles/${r.pmcid}/bin/${file}`],
+        caption:cap.replace(/\s+/g,' ').trim(),title:r.title||'',journal:(r.journalInfo&&r.journalInfo.journal&&r.journalInfo.journal.title)||'',year:r.pubYear||'',authors:r.authorString||'',pmcid:r.pmcid,license:lic});
+    }
+  }));
+  return out;
+}
+async function imageBytes(urls,maxW=1400){
+  for(const u of urls){
+    try{
+      const blob=await fetchT(u,25000,'blob'); if(!blob||blob.size<500||!/^image\//.test(blob.type||'image/')) continue;
+      const bmp=await createImageBitmap(blob); const s=Math.min(1,maxW/bmp.width);
+      const c=document.createElement('canvas'); c.width=Math.round(bmp.width*s); c.height=Math.round(bmp.height*s);
+      const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(bmp,0,0,c.width,c.height);
+      const jb=await new Promise(r=>c.toBlob(r,'image/jpeg',0.88));
+      return {bytes:new Uint8Array(await jb.arrayBuffer()),w:c.width,h:c.height};
+    }catch(e){}
+  }
+  return null;
+}
+const stripFigs = md => md.replace(/\n*<figure class="lit-fig"[\s\S]*?<\/figure>\n*/g,'\n\n').replace(/\n{3,}/g,'\n\n').trim();
+const shortCite = c => { const a=String(c.authors||'').split(',')[0].trim(); return `${a?a+(String(c.authors).includes(',')?' et al.':'')+' ':''}${c.title?c.title.replace(/\.$/,'')+'. ':''}${c.journal?c.journal+(c.year?', '+c.year:'')+'. ':''}${c.pmcid||''}`.trim(); };
+function licFmt(s){
+  s=String(s||'').trim(); if(!s) return '';
+  const m=s.match(/creativecommons\.org\/(?:licenses\/([a-z-]+)\/([\d.]+)|publicdomain\/zero\/([\d.]+))/i);
+  if(m) return m[1]?'CC '+m[1].toUpperCase()+' '+m[2]:'CC0 '+m[3];
+  if(/^cc[\s-]/i.test(s)) return s.toUpperCase().replace(/-/g,' ');
+  if(/^(by|by-nc|by-sa|by-nd|by-nc-sa|by-nc-nd)$/i.test(s)) return 'CC '+s.toUpperCase();
+  return /open.?access/i.test(s)?'Open access':s;
+}
+function figureHtml(n,c,caption){
+  const link=c.pmcid?`https://pmc.ncbi.nlm.nih.gov/articles/${c.pmcid}/`:'';
+  const lic=licFmt(c.license);
+  const fb=[...c.fallbacks,...(PX?[viaProxy(c.img),...c.fallbacks.map(viaProxy)]:[])];
+  return `<figure class="lit-fig" data-src="${esc(c.img)}"><img src="${esc(c.img)}" data-fallback="${esc(fb.join('|'))}" alt="${esc(caption)}" loading="lazy"><figcaption><b>Figure ${n}.</b> ${esc(caption)} <span class="src">Source: ${esc(shortCite(c))}.${lic?' Licence: '+esc(lic)+'.':''} Via ${esc(c.src)}.${link?` <a href="${esc(link)}" target="_blank" rel="noopener">View article</a>`:''}</span></figcaption></figure>`;
+}
+function insertFigure(md,heading,html){
+  const lines=md.split('\n'); const norm=s=>s.replace(/^#+\s*/,'').replace(/[*_`]/g,'').trim().toLowerCase();
+  let h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l)===norm(heading));
+  if(h<0) h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l).includes(norm(heading).slice(0,24)));
+  if(h<0) return md+'\n\n'+html+'\n';
+  let e=h+1; while(e<lines.length&&!/^#{1,6}\s/.test(lines[e])) e++;
+  while(e>h+1&&!lines[e-1].trim()) e--;
+  lines.splice(e,0,'',html,'');
+  return lines.join('\n');
+}
+async function addFigures(){
+  if(!notesMd) return;
+  const base=stripFigs(notesMd);
+  status('Finding figures: planning which concepts need one...',94);
+  const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose up to 6 places where a figure from the medical literature would genuinely help understanding: anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
+For each figure give:
+- "heading": one heading from the notes, copied exactly (prefer the most specific sub-heading).
+- "need": a precise description of the ideal figure (what structure or process it must show).
+- "query": 3 to 6 search keywords for a biomedical image search engine, in standard medical terminology, for example "renin angiotensin aldosterone system heart failure schematic".
+- "type": one of diagram, microscopy, xray, ct, mri, ultrasound, photo.
+If the notes are not about a medical or biomedical subject, return an empty list.
+Return only JSON: {"figures":[{"heading":"","need":"","query":"","type":"diagram"}]}
+
+NOTES:
+${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figures||[];
+  if(!plan.length){ status('No figures needed for these notes.',100); return; }
+  status(`Finding figures: searching Open-i (NLM) and Europe PMC for ${plan.length} concepts...`,96);
+  const pools=await Promise.all(plan.map(async p=>{
+    const [a,b]=await Promise.all([searchOpenI(p.query,p.type).catch(()=>[]),searchEPMC(p.query).catch(()=>[])]);
+    const want=kw(p.need+' '+p.query);
+    const all=[...a.slice(0,8),...b].filter(c=>c.caption.length>20).map(c=>({...c,score:overlap(want,kw(c.caption+' '+c.title))}));
+    const bad=/kaplan|survival curve|forest plot|flow ?chart of (the )?(study|patient)|prisma|study selection|enrolment|enrollment|consort/i;
+    return all.filter(c=>!bad.test(c.caption)).sort((x,y)=>y.score-x.score).slice(0,8);
+  }));
+  if(!pools.some(p=>p.length)){ status(PX?'No suitable figures were found in the literature sources.':'Figures need the Netlify version of the app (lecture-transcriber-and-note-taker.netlify.app).',100); return; }
+  status('Finding figures: choosing the most relevant ones...',97);
+  const listing=plan.map((p,i)=>`NEED ${i}: ${p.need}\n`+pools[i].map((c,k)=>`  [${i}.${k}] ${c.caption.slice(0,480)} (Article: ${c.title.slice(0,140)}; ${c.journal} ${c.year})`).join('\n')).join('\n\n');
+  const sel=JSON.parse((await generate([{text:`For each NEED, choose the single candidate figure whose caption shows that it directly illustrates the needed concept and would teach it well to a medical student. Accept only teaching-quality figures of the concept itself: schematic diagrams of mechanisms or pathways, anatomical drawings, normal or pathological histology, or characteristic clinical imaging. Reject figures that report study results (bar or line charts of outcomes, survival curves, forest plots, tables), patient-selection flow charts, figures from unrelated experiments or animal models, and multi-panel figures where only a small part is relevant. If no candidate qualifies, use null.
+Also write a one-sentence English caption that is faithful to the original caption and does not add facts.
+Return only JSON: {"choices":[{"need":0,"pick":"0.3","caption":""}]}
+
+${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').choices||[];
+  let picks=sel.map(s=>{ if(s.pick==null) return null; const [i,k]=String(s.pick).split('.').map(Number); const c=pools[i]&&pools[i][k]; return c?{i,c,caption:s.caption||c.caption.slice(0,200)}:null; }).filter(Boolean);
+  if(!picks.length){ status('No literature figure matched these notes closely enough, so none were added.',100); return; }
+  if(PX){
+    status('Finding figures: checking each image...',98);
+    const imgs=await Promise.all(picks.map(p=>imageBytes([p.c.img,...p.c.fallbacks],900)));
+    const parts=[]; const idx=[];
+    picks.forEach((p,n)=>{ if(imgs[n]){ idx.push(n); parts.push({text:`IMAGE ${n}: intended to show: ${plan[p.i].need}`},{inline_data:{mime_type:'image/jpeg',data:''}}); parts[parts.length-1]._b=imgs[n].bytes; } });
+    for(const pt of parts) if(pt._b){ pt.inline_data.data=await b64(pt._b); delete pt._b; }
+    if(parts.length){
+      parts.push({text:'For each IMAGE, decide whether it clearly and directly shows what it is intended to show, is legible, and is suitable as a teaching figure for medical students. Return only JSON: {"checks":[{"image":0,"ok":true}]}'});
+      try{
+        const chk=JSON.parse((await generate(parts,true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').checks||[];
+        const ok=new Set(chk.filter(c=>c.ok).map(c=>+c.image));
+        picks=picks.filter((p,n)=>imgs[n]?ok.has(n):true);
+      }catch(e){}
+    }
+  }
+  let md=base, n=0;
+  const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);
+  for(const p of order){ n++; md=insertFigure(md,plan[p.i].heading,figureHtml(n,p.c,p.caption)); }
+  notesMd=md; renderNotes(); save();
+  status(n?`Added ${n} figure${n>1?'s':''} from peer-reviewed open-access articles.`:'No figure passed the relevance check, so none were added.',100);
+}
+/* broken image: try the next official address, then hide the figure */
+document.addEventListener('error',e=>{
+  const im=e.target; if(!(im instanceof HTMLImageElement)||!im.closest('.lit-fig')) return;
+  const rest=(im.dataset.fallback||'').split('|').filter(Boolean);
+  if(rest.length){ im.dataset.fallback=rest.slice(1).join('|'); im.src=rest[0]; } else im.closest('.lit-fig').style.display='none';
+},true);
+async function figureAssets(){
+  const out={}; const doc=new DOMParser().parseFromString('<div>'+notesMd+'</div>','text/html');
+  await Promise.all([...doc.querySelectorAll('figure.lit-fig')].map(async f=>{
+    const im=f.querySelector('img'); const src=f.dataset.src||im?.getAttribute('src');
+    const urls=[src,...String(im?.dataset.fallback||'').split('|').filter(Boolean)];
+    out[src]={img:await imageBytes(urls,1400),caption:(f.querySelector('figcaption')?.textContent||'').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim(),link:f.querySelector('a')?.href||''};
+  }));
+  return out;
+}
+const figFromToken = t => { const m=String(t.raw||t.text||'').match(/<figure class="lit-fig" data-src="([^"]+)"/); return m?m[1].replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>'):null; };
+const notesText = () => notesMd.replace(/<figure class="lit-fig"[\s\S]*?<\/figure>/g,m=>{const d=document.createElement('div');d.innerHTML=m;return '['+(d.querySelector('figcaption')?.textContent||'Figure').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim()+']'});
 
 /* export */
 const transText = () => segments.map(s=>`[${s.t}]${s.speaker?' '+s.speaker:''}${s.lang?' ('+(LANG[s.lang]||s.lang)+')':''}: ${s.english}${$('keepOrig').checked&&s.original&&s.lang!=='en'?'\n    Original: '+s.original:''}`).join('\n');
@@ -1017,10 +1197,22 @@ async function buildPdf(){
       else if(t.type==='table')table(t);
       else if(t.type==='blockquote'){for(const s of t.tokens)if(s.type==='paragraph'||s.type==='text')para(flat(s.tokens||[s]),{indent:ind+14,color:GREY,bar:1});else blocks([s],ind+14)}
       else if(t.type==='code'){for(const l of t.text.split('\n'))para([{text:l||' ',code:1}],{indent:ind+8,size:9.5,lead:1.3,after:0});y-=6}
+      else if(t.type==='html'){const s=figFromToken(t);if(s)figure(s)}
       else if(t.type==='hr'){ensure(12);y-=4;page.drawLine({start:{x:M,y},end:{x:M+W,y},thickness:.6,color:RULE});y-=10}
     }
   }
 
+  const FIG=await figureAssets();
+  for(const k in FIG){ if(FIG[k].img){ try{ FIG[k].pdf=await doc.embedJpg(FIG[k].img.bytes); }catch(e){} } }
+  function figure(src){
+    const f=FIG[src]; if(!f) return;
+    if(f.pdf){
+      let w=W*0.86,hh=w*f.img.h/f.img.w; if(hh>330){hh=330;w=hh*f.img.w/f.img.h}
+      y-=6; ensure(hh+40);
+      page.drawImage(f.pdf,{x:M+(W-w)/2,y:y-hh,width:w,height:hh}); y-=hh+8;
+      para([{text:f.caption}],{size:9.2,color:GREY,lead:1.35,after:12});
+    }else para([{text:f.caption+(f.link?' Online figure: '+f.link:'')}],{size:9.2,color:GREY,lead:1.35,after:12});
+  }
   blocks(marked.lexer(notesMd));
   const pages=doc.getPages(),title=docTitle();
   pages.forEach((p,k)=>{
@@ -1072,6 +1264,12 @@ async function downloadWord(btn){
         else if(t.type==='blockquote') out.push(...block(t.tokens).map(p=>p),);
         else if(t.type==='code') out.push(...t.text.split('\n').map(l=>para([new D.TextRun({text:l,font:'Consolas',size:20})],{spacing:{after:0}})));
         else if(t.type==='hr') out.push(new D.Paragraph({border:{bottom:border},children:[]}));
+        else if(t.type==='html'&&figFromToken(t)){
+          const f=FIG[figFromToken(t)];
+          if(f&&f.img){let w=560,hh=Math.round(w*f.img.h/f.img.w);if(hh>440){hh=440;w=Math.round(hh*f.img.w/f.img.h)}
+            out.push(new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:120,after:60},children:[new D.ImageRun({type:'jpg',data:f.img.bytes,transformation:{width:w,height:hh}})]}));}
+          if(f) out.push(new D.Paragraph({spacing:{after:200},children:[new D.TextRun({text:f.caption+(!f.img&&f.link?' Online figure: '+f.link:''),italics:true,size:19,color:'5B636B'})]}));
+        }
         else if(t.type==='list'){
           const inst=++listInst;
           for(const it of t.items){
@@ -1090,6 +1288,7 @@ async function downloadWord(btn){
       }
       return out;
     };
+    const FIG=await figureAssets();
     const children=block(marked.lexer(notesMd));
     if($('incTrans').checked&&segments.length){
       children.push(new D.Paragraph({heading:D.HeadingLevel.HEADING_1,pageBreakBefore:true,children:[new D.TextRun('Full transcript')]}));
@@ -1114,7 +1313,7 @@ async function downloadWord(btn){
   }catch(e){console.error(e);status('Word export failed: '+e.message,null,true);flash(btn,'Download Word')}
 }
 
-$('copyNotes').onclick=e=>copyOut(notesMd,notesHtml(),e.target);
+$('copyNotes').onclick=e=>copyOut(notesText(),notesHtml(),e.target);
 $('copyTrans').onclick=e=>copyOut(transText(),transHtml(),e.target);
 $('dlPdf').onclick=e=>downloadPdf(e.target);
 $('dlDocx').onclick=e=>downloadWord(e.target);
