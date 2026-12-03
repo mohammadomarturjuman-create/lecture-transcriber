@@ -844,7 +844,7 @@ async function searchOpenI(q,type){
       const img=it.imgLarge||it.imgGrid150||it.imgThumb; const cap=(it.image&&it.image.caption)||it.caption||'';
       if(!img||!cap) continue;
       out.push({src:'Open-i, US National Library of Medicine',img:/^https?:/.test(img)?img:'https://openi.nlm.nih.gov'+img,fallbacks:[],caption:String(cap).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim(),
-        title:String(it.title||(it.journal_title?'':'')).replace(/<[^>]+>/g,''),journal:it.journal_title||it.journal_abbr||'',year:(it.journal_date&&it.journal_date.year)||it.year||'',authors:it.authors||'',pmcid:it.pmcid||'',license:it.licenseType||it.license||''});
+        title:String(it.title||(it.journal_title?'':'')).replace(/<[^>]+>/g,''),journal:it.journal_title||it.journal_abbr||'',year:(it.journal_date&&it.journal_date.year)||it.year||'',authors:it.authors||'',pmcid:it.pmcid?(/^PMC/i.test(String(it.pmcid))?String(it.pmcid):'PMC'+it.pmcid):'',license:it.licenseType||it.license||'Open access (PubMed Central)'});
     }
     if(out.length) break;
   }
@@ -934,7 +934,7 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
     const [a,b]=await Promise.all([searchOpenI(p.query,p.type).catch(()=>[]),searchEPMC(p.query).catch(()=>[])]);
     const want=kw(p.need+' '+p.query);
     const all=[...a.slice(0,8),...b].filter(c=>c.caption.length>20).map(c=>({...c,score:overlap(want,kw(c.caption+' '+c.title))}));
-    const bad=/kaplan|survival curve|forest plot|flow ?chart of (the )?(study|patient)|prisma|study selection|enrolment|enrollment|consort/i;
+    const bad=/kaplan|survival curve|forest plot|flow ?chart of (the )?(study|patient)|prisma|study selection|enrolment|enrollment|consort|odds ratio|hazard ratio|risk ratio|relative risk|confidence interval|meta-analys|outcome of .* compared|cumulative incidence|receiver operating|roc curve|p ?< ?0\./i;
     return all.filter(c=>!bad.test(c.caption)).sort((x,y)=>y.score-x.score).slice(0,8);
   }));
   if(!pools.some(p=>p.length)){ status(PX?'No suitable figures were found in the literature sources.':'Figures need the Netlify version of the app (lecture-transcriber-and-note-taker.netlify.app).',100); return; }
