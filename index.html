@@ -151,6 +151,14 @@ textarea{min-height:84px;resize:vertical}
 .gen-fig{border-style:dashed}
 .gen-fig .src{color:#8a5a0a}
 .lit-fig .src{display:block;font-size:12.5px;color:#5b6870;margin-top:4px}
+.library{padding:clamp(48px,7vw,88px) 0}
+.libhead{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}.libhead h2{margin-bottom:22px}
+.libtools{margin:18px 0 18px}.libtools input{flex:1 1 240px}
+.liblist{display:grid;gap:12px}
+.libcard{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--card);border:1px solid var(--rule);border-radius:16px;padding:16px 18px}
+.libcard.cur{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 25%,transparent)}
+.libcard h3{font-size:18px;margin:0 0 4px}.libcard .meta{margin:2px 0 0}
+.libmain{flex:1 1 320px}.libbtns{display:flex;gap:8px;flex-wrap:wrap}
 /* features, faq, footer */
 .features{padding:clamp(48px,7vw,88px) 0}
 .fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
@@ -190,7 +198,7 @@ textarea{min-height:84px;resize:vertical}
 <header class="nav">
   <div class="wrap navin">
     <a class="brand" href="#top" aria-label="Lecture Transcriber home"><svg class="logo"><use href="#mark"/></svg><span>Lecture Transcriber</span></a>
-    <nav class="links" aria-label="Sections"><a href="#how">How it works</a><a href="#features">Features</a><a href="#faq">FAQ</a></nav>
+    <nav class="links" aria-label="Sections"><a href="#library">My lectures</a><a href="#how">How it works</a><a href="#features">Features</a><a href="#faq">FAQ</a></nav>
     <a class="btn small solid" href="#app">Open the app</a>
   </div>
 </header>
@@ -346,6 +354,21 @@ textarea{min-height:84px;resize:vertical}
         </div>
       </div>
     </section>
+  </div>
+</section>
+
+<section class="library" id="library">
+  <div class="wrap">
+    <div class="libhead"><h2>My lectures</h2><span class="meta" id="libCount"></span></div>
+    <p class="lede" style="margin-top:-14px">Every lecture you process is saved here automatically: transcript, notes, slides and figures, plus the recording itself when it is under 200 MB. Saved on this device and browser only.</p>
+    <div class="row libtools">
+      <input id="libSearch" type="text" placeholder="Search your lectures" aria-label="Search your lectures">
+      <button class="btn solid small" id="newLecture" type="button">New lecture</button>
+      <button class="btn ghost small" id="libExport" type="button">Back up all</button>
+      <button class="btn ghost small" id="libImport" type="button">Restore backup</button>
+      <input id="libImportFile" type="file" accept=".json,application/json" class="vh">
+    </div>
+    <div id="libList" class="liblist"></div>
   </div>
 </section>
 
@@ -790,7 +813,7 @@ async function start(resume){
   abort=new AbortController();
   $('go').disabled=true;$('resume').hidden=true;$('cancel').hidden=false;
   try{
-    if(!resume||!job){segments=[];slides=[];notesMd='';renderSegs();job=await prepareJob()}
+    if(!resume||!job){segments=[];slides=[];notesMd='';currentId=newId();mediaSavedFor=null;store.set('lt_current',currentId);renderSegs();job=await prepareJob()}
     await processJob();
   }catch(e){
     const cancelled=abort?.signal.aborted||e.message==='cancelled';
@@ -1510,9 +1533,93 @@ $('dlMd').onclick=()=>dl(base()+' - notes.md',notesMd+($('incTrans').checked?'\n
 $('dlTxt').onclick=()=>dl(base()+' - transcript.txt',transText());
 ['docFont','incTrans'].forEach(id=>{const v=store.get('lt_'+id);if(v!==null){if(id==='incTrans')$(id).checked=v==='1';else $(id).value=v}$(id).addEventListener('change',()=>store.set('lt_'+id,id==='incTrans'?($(id).checked?'1':'0'):$(id).value))});
 
+
+/* ===== My lectures: every lecture is kept in this browser (IndexedDB) and can be reopened ===== */
+const MEDIA_MAX=200*1024*1024;
+const LDB={db:null,
+  open(){ return this.db||=new Promise((res,rej)=>{const r=indexedDB.open('lecture-transcriber',1);r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('lectures'))d.createObjectStore('lectures',{keyPath:'id'});if(!d.objectStoreNames.contains('media'))d.createObjectStore('media',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}); },
+  async run(store,mode,fn){ const d=await this.open(); return new Promise((res,rej)=>{const t=d.transaction(store,mode);const q=fn(t.objectStore(store));t.oncomplete=()=>res(q&&'result' in q?q.result:undefined);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}); },
+  put(s,v){return this.run(s,'readwrite',o=>o.put(v))}, get(s,id){return this.run(s,'readonly',o=>o.get(id))},
+  all(s){return this.run(s,'readonly',o=>o.getAll())}, del(s,id){return this.run(s,'readwrite',o=>o.delete(id))}
+};
+let currentId=null, savingTimer=null, mediaSavedFor=null;
+const newId=()=>'L'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const titleOf=()=>((notesMd||'').match(/^#\s+(.+)/m)||[])[1]||(file?.name||'Untitled lecture').replace(/\.[^.]+$/,'');
+function scheduleSave(){ if(!currentId) return; clearTimeout(savingTimer); savingTimer=setTimeout(saveEntry,600); }
+async function saveEntry(){
+  if(!currentId||(!segments.length&&!notesMd)) return;
+  try{
+    const old=await LDB.get('lectures',currentId)||{};
+    const e={...old,id:currentId,title:old.renamed?old.title:titleOf(),fileName:file?.name||old.fileName||'',created:old.created||Date.now(),updated:Date.now(),
+      duration:duration||old.duration||0,segments,slides,notesMd,style:$('style').value,hasMedia:old.hasMedia||false};
+    if(file&&mediaSavedFor!==currentId&&file.size<=MEDIA_MAX){ try{ await LDB.put('media',{id:currentId,blob:file,name:file.name,type:file.type}); e.hasMedia=true; mediaSavedFor=currentId; }catch(err){ console.warn('media not saved',err); } }
+    await LDB.put('lectures',e);
+    if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+    renderLibrary();
+  }catch(err){ console.warn('library save failed',err); }
+}
+const fmtDate=t=>new Date(t).toLocaleString([], {day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+let libRender=0;
+async function renderLibrary(){
+  const token=++libRender;
+  let list=[]; try{ list=await LDB.all('lectures'); if(token!==libRender) return; }catch(e){ $('libList').innerHTML='<p class="empty">Saving lectures is not available in this browser (private mode may block it).</p>'; return; }
+  list.sort((a,b)=>b.updated-a.updated);
+  const q=($('libSearch').value||'').toLowerCase().trim();
+  const shown=list.filter(e=>!q||(e.title+' '+e.fileName+' '+(e.notesMd||'').slice(0,4000)).toLowerCase().includes(q));
+  $('libCount').textContent=list.length?`${list.length} saved lecture${list.length>1?'s':''}`:'';
+  if(navigator.storage&&navigator.storage.estimate) navigator.storage.estimate().then(s=>{ if(list.length) $('libCount').textContent+=` · ${(s.usage/1048576).toFixed(0)} MB used on this device`; }).catch(()=>{});
+  $('libList').innerHTML=shown.length?shown.map(e=>`<article class="libcard${e.id===currentId?' cur':''}" data-id="${esc(e.id)}">
+      <div class="libmain"><h3>${esc(e.title)}</h3>
+      <p class="meta">${esc(fmtDate(e.updated))}${e.duration?' · '+fmt(e.duration):''} · ${e.segments?.length||0} transcript lines${e.notesMd?' · notes':''}${(e.notesMd||'').includes('<figure')?' · figures':''}${e.hasMedia?' · recording saved':''}</p>
+      ${e.fileName?`<p class="meta">${esc(e.fileName)}</p>`:''}</div>
+      <div class="libbtns"><button class="btn solid small" data-act="open" type="button">Open</button><button class="btn ghost small" data-act="rename" type="button">Rename</button><button class="btn ghost small" data-act="delete" type="button">Delete</button></div>
+    </article>`).join(''):`<p class="empty">${list.length?'No lecture matches your search.':'Your processed lectures will appear here automatically, so you can come back to them any time.'}</p>`;
+}
+async function openEntry(id,scroll=true){
+  const e=await LDB.get('lectures',id); if(!e) return;
+  if(abort) return status('Finish or cancel the current transcription first.',null,true);
+  currentId=id; job=null; $('resume').hidden=true;
+  segments=e.segments||[]; slides=e.slides||[]; notesMd=e.notesMd||''; duration=e.duration||0;
+  if(e.style) $('style').value=e.style;
+  file=null; mediaSavedFor=id; const p=$('player');
+  const m=e.hasMedia?await LDB.get('media',id).catch(()=>null):null;
+  if(m&&m.blob){ file=new File([m.blob],m.name||e.fileName||'recording',{type:m.type||m.blob.type}); p.src=URL.createObjectURL(file); p.hidden=false; p.classList.toggle('isaudio',!isVideo(file)); $('slidesOpt').hidden=!isVideo(file); $('go').disabled=false; }
+  else { p.hidden=true; p.removeAttribute('src'); $('go').disabled=true; }
+  $('fileMeta').textContent=`Opened: ${e.title}${e.fileName?' ('+e.fileName+')':''}${m?'':' · recording not stored, choose the file again to replay it'}`;
+  $('progress').style.display='none';
+  renderSegs(); if(notesMd) renderNotes(); else $('notes').innerHTML='<p class="empty">No notes were saved for this lecture.</p>';
+  store.set('lt_current',id); renderLibrary();
+  if(scroll) $('results').scrollIntoView({behavior:'smooth'});
+}
+$('libList').addEventListener('click',async ev=>{
+  const b=ev.target.closest('button[data-act]'); if(!b) return;
+  const id=b.closest('.libcard').dataset.id, act=b.dataset.act;
+  if(act==='open') openEntry(id);
+  if(act==='rename'){ const e=await LDB.get('lectures',id); const t=prompt('New name for this lecture:',e.title); if(t&&t.trim()){ e.title=t.trim(); e.renamed=true; await LDB.put('lectures',e); renderLibrary(); } }
+  if(act==='delete'){ const e=await LDB.get('lectures',id); if(!confirm(`Delete "${e.title}" from this device? This cannot be undone.`)) return; await LDB.del('lectures',id); await LDB.del('media',id).catch(()=>{}); if(currentId===id) currentId=null; renderLibrary(); }
+});
+$('libSearch').addEventListener('input',()=>renderLibrary());
+$('newLecture').onclick=()=>{ if(abort) return; currentId=null; job=null; file=null; segments=[]; slides=[]; notesMd=''; $('player').hidden=true; $('fileMeta').textContent=''; $('go').disabled=true; $('results').style.display='none'; $('progress').style.display='none'; store.set('lt_current',''); renderLibrary(); $('app').scrollIntoView({behavior:'smooth'}); };
+$('libExport').onclick=async()=>{ const list=await LDB.all('lectures'); if(!list.length) return status('There are no saved lectures to back up yet.',null,true); dl('lecture-transcriber-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify({app:'lecture-transcriber',version:1,lectures:list.map(e=>({...e,hasMedia:false}))})); };
+$('libImport').onclick=()=>$('libImportFile').click();
+$('libImportFile').addEventListener('change',async ev=>{
+  const f=ev.target.files[0]; if(!f) return;
+  try{ const d=JSON.parse(await f.text()); let n=0; for(const e of d.lectures||[]){ if(e&&e.id&&(e.segments||e.notesMd)){ await LDB.put('lectures',{...e,hasMedia:false}); n++; } } status(`Restored ${n} lecture${n===1?'':'s'} from the backup.`,100); renderLibrary(); }
+  catch(e){ status('That file is not a valid Lecture Transcriber backup.',null,true); }
+  ev.target.value='';
+});
+(async()=>{
+  try{
+    const list=await LDB.all('lectures');
+    if(!list.length){ const l=JSON.parse(store.get('lt_last')||'null'); if(l&&(l.segments?.length||l.notesMd)){ currentId=newId(); file=null; await LDB.put('lectures',{id:currentId,title:((l.notesMd||'').match(/^#\s+(.+)/m)||[])[1]||(l.name||'Earlier lecture').replace(/\.[^.]+$/,''),fileName:l.name||'',created:Date.now(),updated:Date.now(),duration:0,segments:l.segments||[],slides:l.slides||[],notesMd:l.notesMd||'',hasMedia:false}); } }
+    const all=await LDB.all('lectures'); const cur=store.get('lt_current'); const pick=all.find(e=>e.id===cur)||all.sort((a,b)=>b.updated-a.updated)[0];
+    if(pick&&!segments.length) await openEntry(pick.id,false); else if(pick){ currentId=pick.id; }
+  }catch(e){ console.warn(e); }
+  renderLibrary();
+})();
+
 /* remember last result */
-function save(){store.set('lt_last',JSON.stringify({segments,slides,notesMd,name:file?.name}))}
-try{const l=JSON.parse(store.get('lt_last')||'null');if(l&&l.segments?.length){segments=l.segments;slides=l.slides||[];notesMd=l.notesMd||'';renderSegs();if(notesMd)renderNotes();$('fileMeta').textContent='Last result: '+(l.name||'')}}catch(e){}
+function save(){try{store.set('lt_last',JSON.stringify({segments,slides,notesMd:notesMd.length<1500000?notesMd:'',name:file?.name}))}catch(e){} scheduleSave()}
 }
 </script>
 </body>
