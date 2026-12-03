@@ -145,9 +145,14 @@ textarea{min-height:84px;resize:vertical}
 .modal[hidden]{display:none}
 .sheet{background:var(--card);border-radius:16px;padding:20px;width:min(640px,100%);max-height:90vh;display:flex;flex-direction:column}
 .sheet textarea{flex:1;min-height:40vh;font-size:15px}
+.notes .lit-fig{float:right;clear:right;width:min(42%,400px);margin:4px 0 14px 22px}
+.notes .lit-fig.wide{float:none;width:auto;margin:18px 0 22px}
+.notes h1,.notes table,.notes hr,.notes pre{clear:both}
+.notes h2,.notes h3,.notes table{overflow:hidden}
+@media(max-width:640px){.notes .lit-fig{float:none;width:auto;margin:16px 0}}
 .lit-fig{margin:18px 0 22px;padding:14px;border:1px solid var(--rule);border-radius:14px;background:light-dark(#fff,#f4f7f7)}
-.lit-fig img{display:block;max-width:100%;max-height:520px;margin:0 auto;border-radius:6px}
-.lit-fig figcaption{font-size:14px;color:light-dark(#2a3a42,#2a3a42);margin-top:10px;line-height:1.5}
+.lit-fig img{display:block;max-width:100%;max-height:520px;height:auto;margin:0 auto;border-radius:6px}
+.lit-fig figcaption{font-size:13px;color:light-dark(#2a3a42,#2a3a42);margin-top:10px;line-height:1.5}
 .gen-fig{border-style:dashed}
 .gen-fig .src{color:#8a5a0a}
 .lit-fig .src{display:block;font-size:12.5px;color:#5b6870;margin-top:4px}
@@ -924,8 +929,10 @@ function renderSegs(){
     </div></div>`}).join(''):'<p class="empty">Transcript will appear here, part by part.</p>';
   if(!notesMd)$('notes').innerHTML='<p class="empty">Notes will appear after the transcript is complete.</p>';
 }
+function markWide(){ for(const im of document.querySelectorAll('#notes .lit-fig img')){ const set=()=>{ if(im.naturalWidth) im.closest('.lit-fig').classList.toggle('wide',im.naturalWidth/im.naturalHeight>=1.9); }; if(im.complete) set(); else im.addEventListener('load',set,{once:true}); } }
 function renderNotes(){
   notesMd=tidyNotes(notesMd);
+  setTimeout(markWide,0);
   const html=window.marked?marked.parse(notesMd):'<pre>'+esc(notesMd)+'</pre>';
   $('notes').innerHTML=window.DOMPurify?DOMPurify.sanitize(html):html;
   const h=notesMd.match(/^#\s+(.+)/m);$('resTitle').textContent=h?h[1]:'Results';
@@ -1031,8 +1038,8 @@ function insertFigure(md,heading,html){
   let h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l)===norm(heading));
   if(h<0) h=lines.findIndex(l=>/^#{1,6}\s/.test(l)&&norm(l).includes(norm(heading).slice(0,24)));
   if(h<0) return md+'\n\n'+html+'\n';
-  let e=h+1; while(e<lines.length&&!/^#{1,6}\s/.test(lines[e])) e++;
-  while(e>h+1&&!lines[e-1].trim()) e--;
+  /* place the figure at the start of its section so the section's text flows beside it */
+  let e=h+1; while(e<lines.length&&/^<figure class="lit-fig/.test((lines[e]||'').trim())||(e<lines.length&&!lines[e].trim()&&/^<figure class="lit-fig/.test((lines[e+1]||'').trim()))) e++;
   lines.splice(e,0,'',html,'');
   return lines.join('\n');
 }
@@ -1375,8 +1382,13 @@ async function buildPdf(){
   };
 
   /* paragraph layout and drawing */
+  let FL=null; /* active side figure on this page: {page,bottom,w} */
+  const floatOn=()=>FL&&FL.page===page&&y>FL.bottom;
+  const clearFloat=()=>{ if(floatOn()) y=FL.bottom-4; FL=null; };
   function para(spans,o={}){
     const size=o.size||11,lh=size*(o.lead||1.45),ind=o.indent||0,maxW=(o.width||W)-ind,x0=(o.x??M)+ind;
+    const side=(o.width==null&&o.fixedY==null&&!o.measure&&floatOn())?{n:Math.max(0,Math.ceil((y-FL.bottom)/lh)),w:Math.max(120,W-FL.w-16-ind)}:null;
+    const lineMax=k=>side&&k<side.n?side.w:maxW;
     const ws=words(spans);if(!ws.length)return;
     const rtl=o.rtl??(()=>{for(const p of ws){if(p.ar)return true;if(LT_CH.test(p.text||''))return false}return false})();
     const lines=[];let cur=[],cw=0;
@@ -1384,7 +1396,7 @@ async function buildPdf(){
       if(p.br){lines.push(cur);cur=[];cw=0;continue}
       if(p.sp&&!cur.length)continue;
       const w=width(p,size);
-      if(cw+w>maxW&&cur.length&&!p.sp){
+      if(cw+w>lineMax(lines.length)&&cur.length&&!p.sp){
         let k=cur.length;while(k>0&&cur[k-1].glue)k--;
         const carry=k>0?cur.splice(k):[];
         while(cur.length&&cur[cur.length-1].sp)cur.pop();
@@ -1398,7 +1410,7 @@ async function buildPdf(){
       if(!o.fixedY){ensure(lh);}
       const base=o.fixedY!=null?o.fixedY-n*lh:y;
       const vis=visual(ln,rtl),lw=vis.reduce((a,q)=>a+width(q,size),0);
-      let x=rtl&&!o.bullet?x0+maxW-lw:x0;
+      let x=rtl&&!o.bullet?x0+lineMax(n)-lw:x0;
       const ty=base-size;
       for(const p of vis){const f=fontFor(p),w=width(p,size);if(!p.sp)page.drawText(safe(f,p.text),{x,y:ty+(p.ar?size*.08:0),size:p.code?size*.92:size,font:f,color:p.color||o.color||INK});x+=w}
       if(n===0&&o.bullet)page.drawText(o.bullet,{x:x0-(o.bulletW||13),y:ty,size,font:/\d/.test(o.bullet)?F.r:F.r,color:o.color||INK});
@@ -1409,11 +1421,12 @@ async function buildPdf(){
   }
   const HS={1:[19,1.25,'b',INK],2:[15,1.3,'b',TEAL],3:[12.5,1.3,'b',INK],4:[11.5,1.3,'bi',INK],5:[11,1.3,'bi',INK],6:[11,1.3,'bi',INK]};
   function heading(t){
+    if(t.depth<=1) clearFloat();
     const [size,lead,st,color]=HS[t.depth]||HS[3];
     y-=t.depth<=2?size*.7:size*.45;
     ensure(size*lead*2.5);
     para(flat(t.tokens,{b:1,i:st==='bi'?1:0}),{size,lead,color,after:t.depth===2?4:size*.35});
-    if(t.depth===2){page.drawLine({start:{x:M,y:y+2},end:{x:M+W,y:y+2},thickness:.6,color:RULE});y-=6}
+    if(t.depth===2){const rw=floatOn()?W-FL.w-16:W;page.drawLine({start:{x:M,y:y+2},end:{x:M+rw,y:y+2},thickness:.6,color:RULE});y-=6}
   }
   function list(t,level){
     let n=+t.start||1;
@@ -1430,6 +1443,7 @@ async function buildPdf(){
     y-=level?0:5;
   }
   function table(t){
+    clearFloat();
     const cols=t.header.length,size=9.8,lh=size*1.35,pad=5;
     const cellSpans=c=>flat(c.tokens);
     const nat=t.header.map((h,k)=>Math.min(260,Math.max(...[h,...t.rows.map(r=>r[k])].map(c=>c?words(cellSpans(c)).reduce((a,p)=>a+width(p,size),0):0))+2*pad));
@@ -1457,9 +1471,9 @@ async function buildPdf(){
       else if(t.type==='list')list(t,ind?1:0);
       else if(t.type==='table')table(t);
       else if(t.type==='blockquote'){for(const s of t.tokens)if(s.type==='paragraph'||s.type==='text')para(flat(s.tokens||[s]),{indent:ind+14,color:GREY,bar:1});else blocks([s],ind+14)}
-      else if(t.type==='code'){for(const l of t.text.split('\n'))para([{text:l||' ',code:1}],{indent:ind+8,size:9.5,lead:1.3,after:0});y-=6}
+      else if(t.type==='code'){clearFloat();for(const l of t.text.split('\n'))para([{text:l||' ',code:1}],{indent:ind+8,size:9.5,lead:1.3,after:0});y-=6}
       else if(t.type==='html'){const s=figFromToken(t);if(s)figure(s)}
-      else if(t.type==='hr'){ensure(12);y-=4;page.drawLine({start:{x:M,y},end:{x:M+W,y},thickness:.6,color:RULE});y-=10}
+      else if(t.type==='hr'){clearFloat();ensure(12);y-=4;page.drawLine({start:{x:M,y},end:{x:M+W,y},thickness:.6,color:RULE});y-=10}
     }
   }
 
@@ -1467,6 +1481,23 @@ async function buildPdf(){
   for(const k in FIG){ if(FIG[k].img){ try{ FIG[k].pdf=await doc.embedJpg(FIG[k].img.bytes); }catch(e){} } }
   function figure(src){
     const f=FIG[src]; if(!f) return;
+    const ratio=f.img?f.img.w/f.img.h:0;
+    if(f.pdf&&ratio<1.9){
+      /* beside the text: right column, about 42% of the page width */
+      let fw=W*0.42,fh=fw/ratio; if(fh>300){fh=300;fw=fh*ratio}
+      const capH=para([{text:f.caption}],{size:8.4,width:fw,lead:1.3,measure:1});
+      const total=fh+6+capH;
+      /* stack under a figure that is still beside the text, so the text keeps flowing */
+      let top;
+      if(floatOn()&&FL.bottom-total-6>M+18){ top=FL.bottom-8; fw=Math.min(fw,FL.w); }
+      else { clearFloat(); y-=4; ensure(total+6); top=y; }
+      const fx=M+W-fw;
+      page.drawImage(f.pdf,{x:fx,y:top-fh,width:fw,height:fh});
+      para([{text:f.caption}],{size:8.4,x:fx,width:fw,lead:1.3,fixedY:top-fh-6,color:GREY});
+      FL={page,bottom:top-total-6,w:Math.max(fw,FL&&FL.page===page?FL.w:0)};
+      return;
+    }
+    clearFloat();
     if(f.pdf){
       let w=W*0.86,hh=w*f.img.h/f.img.w; if(hh>330){hh=330;w=hh*f.img.w/f.img.h}
       y-=6; ensure(hh+40);
@@ -1475,6 +1506,7 @@ async function buildPdf(){
     }else para([{text:f.caption+(f.link?' Online figure: '+f.link:'')}],{size:9.2,color:GREY,lead:1.35,after:12});
   }
   blocks(marked.lexer(notesMd));
+  clearFloat();
   const pages=doc.getPages(),title=docTitle();
   pages.forEach((p,k)=>{
     const t=`${k+1} / ${pages.length}`;
@@ -1491,6 +1523,21 @@ async function downloadPdf(btn){
   catch(e){console.error(e);status('PDF export failed: '+e.message,null,true);flash(btn,'Download PDF')}
 }
 
+/* picture with its caption underneath, as one image (used for side-by-side figures in Word) */
+async function withCaption(img,caption){
+  const bmp=await createImageBitmap(new Blob([img.bytes],{type:'image/jpeg'}));
+  const W=900,ih=Math.round(W*bmp.height/bmp.width),fs=22,lh=30,pad=14;
+  const c=document.createElement('canvas'),g=c.getContext('2d');g.font=`italic ${fs}px Arial, sans-serif`;
+  const words=String(caption).split(/\s+/),lines=[];let cur='';
+  for(const w of words){const t=cur?cur+' '+w:w;if(g.measureText(t).width>W-4&&cur){lines.push(cur);cur=w}else cur=t}
+  if(cur)lines.push(cur);
+  c.width=W;c.height=ih+pad+lines.length*lh+6;
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bmp,0,0,W,ih);
+  g.font=`italic ${fs}px Arial, sans-serif`;g.fillStyle='#5b636b';g.textBaseline='top';
+  lines.forEach((l,k)=>g.fillText(l,2,ih+pad+k*lh));
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.9));
+  return {bytes:new Uint8Array(await b.arrayBuffer()),w:c.width,h:c.height};
+}
 async function downloadWord(btn){
   if(!notesMd) return status('Generate the notes first.',null,true);
   flash(btn,'Preparing Word file...');
@@ -1513,13 +1560,15 @@ async function downloadWord(btn){
       return out;
     };
     const unesc=s=>String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
-    const para=(children,opt={})=>new D.Paragraph({children,spacing:{after:120},bidirectional:children.some(r=>r?.options?.rightToLeft),...opt});
+    let sinceSide=99;
+    const clearMark=()=>new D.Paragraph({spacing:{before:0,after:0,line:20},children:[new D.TextRun({text:'\u00a7CLR\u00a7',size:2})]});
+    const para=(children,opt={})=>(sinceSide++,new D.Paragraph({children,spacing:{after:120},bidirectional:children.some(r=>r?.options?.rightToLeft),...opt}));
     const H=[D.HeadingLevel.HEADING_1,D.HeadingLevel.HEADING_1,D.HeadingLevel.HEADING_2,D.HeadingLevel.HEADING_3,D.HeadingLevel.HEADING_4,D.HeadingLevel.HEADING_5,D.HeadingLevel.HEADING_6];
     const border={style:D.BorderStyle.SINGLE,size:4,color:'BFC5CA'};
     const block=(toks,level=0)=>{
       const out=[];
-      for(const t of toks){
-        if(t.type==='heading') out.push(new D.Paragraph({heading:H[t.depth],children:runs(t.tokens)}));
+      for(let ti=0;ti<toks.length;ti++){ const t=toks[ti];
+        if(t.type==='heading'){ sinceSide++; out.push(new D.Paragraph({heading:H[t.depth],children:runs(t.tokens)})); }
         else if(t.type==='paragraph') out.push(para(runs(t.tokens)));
         else if(t.type==='text') out.push(para(runs(t.tokens||[t])));
         else if(t.type==='blockquote') out.push(...block(t.tokens).map(p=>p),);
@@ -1527,9 +1576,28 @@ async function downloadWord(btn){
         else if(t.type==='hr') out.push(new D.Paragraph({border:{bottom:border},children:[]}));
         else if(t.type==='html'&&figFromToken(t)){
           const f=FIG[figFromToken(t)];
-          if(f&&f.img){let w=560,hh=Math.round(w*f.img.h/f.img.w);if(hh>440){hh=440;w=Math.round(hh*f.img.w/f.img.h)}
-            out.push(new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:120,after:60},children:[new D.ImageRun({type:'jpg',data:f.img.bytes,transformation:{width:w,height:hh}})]}));}
-          if(f) out.push(new D.Paragraph({spacing:{after:200},children:[new D.TextRun({text:f.caption+(!f.img&&f.link?' Online figure: '+f.link:''),italics:true,size:19,color:'5B636B'})]}));
+          const ratio=f&&f.img?f.img.w/f.img.h:0;
+          /* beside the text: two borderless columns, the section's text on the left and the figure on the right */
+          let j=ti+1; const follow=[];
+          while(j<toks.length&&!['heading','table','hr','code'].includes(toks[j].type)&&!(toks[j].type==='html'&&figFromToken(toks[j]))){ if(toks[j].type!=='space') follow.push(toks[j]); j++; }
+          if(f&&f.img&&ratio<1.9&&follow.length){
+            const left=block(follow,level); ti=j-1;
+            const LW=5800,RW=3830; let w=245,hh=Math.round(w/ratio);if(hh>330){hh=330;w=Math.round(hh*ratio)}
+            const none={style:D.BorderStyle.NONE,size:0,color:'FFFFFF'},nb={top:none,bottom:none,left:none,right:none};
+            out.push(new D.Table({width:{size:LW+RW,type:D.WidthType.DXA},layout:D.TableLayoutType.FIXED,columnWidths:[LW,RW],
+              borders:{...nb,insideHorizontal:none,insideVertical:none},
+              rows:[new D.TableRow({cantSplit:false,children:[
+                new D.TableCell({width:{size:LW,type:D.WidthType.DXA},borders:nb,margins:{right:200},children:left.length?left:[new D.Paragraph('')]}),
+                new D.TableCell({width:{size:RW,type:D.WidthType.DXA},borders:nb,margins:{left:120},children:[
+                  new D.Paragraph({alignment:D.AlignmentType.CENTER,children:[new D.ImageRun({type:'jpg',data:f.img.bytes,transformation:{width:w,height:hh}})]}),
+                  new D.Paragraph({spacing:{before:60,after:60},children:[new D.TextRun({text:f.caption,italics:true,size:16,color:'5B636B'})]})]})]})]}));
+            out.push(new D.Paragraph({spacing:{after:60},children:[]}));
+          }else{
+            out.push(clearMark());
+            if(f&&f.img){let w=560,hh=Math.round(w*f.img.h/f.img.w);if(hh>440){hh=440;w=Math.round(hh*f.img.w/f.img.h)}
+              out.push(new D.Paragraph({alignment:D.AlignmentType.CENTER,spacing:{before:120,after:60},children:[new D.ImageRun({type:'jpg',data:f.img.bytes,transformation:{width:w,height:hh}})]}));}
+            if(f) out.push(new D.Paragraph({spacing:{after:200},children:[new D.TextRun({text:f.caption+(!f.img&&f.link?' Online figure: '+f.link:''),italics:true,size:19,color:'5B636B'})]}));
+          }
         }
         else if(t.type==='list'){
           const inst=++listInst;
@@ -1537,11 +1605,12 @@ async function downloadWord(btn){
             const inner=it.tokens||[];
             const first=inner[0], rest=inner.slice(1);
             const kids=first&&(first.type==='text'||first.type==='paragraph')?runs(first.tokens||[first]):[];
-            out.push(new D.Paragraph({children:kids,spacing:{after:60},...(t.ordered?{numbering:{reference:'num',level:Math.min(level,3),instance:inst}}:{bullet:{level:Math.min(level,3)}})}));
+            sinceSide++; out.push(new D.Paragraph({children:kids,spacing:{after:60},...(t.ordered?{numbering:{reference:'num',level:Math.min(level,3),instance:inst}}:{bullet:{level:Math.min(level,3)}})}));
             out.push(...block(first&&kids.length?rest:inner,level+1));
           }
         }
         else if(t.type==='table'){
+          out.push(clearMark());
           const cell=(c,hd)=>new D.TableCell({children:[new D.Paragraph({children:runs(c.tokens,hd?{bold:true}:{})})],margins:{top:60,bottom:60,left:100,right:100},shading:hd?{fill:'E6F0F0',type:D.ShadingType.CLEAR,color:'auto'}:undefined});
           out.push(new D.Table({width:{size:100,type:D.WidthType.PERCENTAGE},borders:{top:border,bottom:border,left:border,right:border,insideHorizontal:border,insideVertical:border},rows:[new D.TableRow({tableHeader:true,children:t.header.map(c=>cell(c,true))}),...t.rows.map(r=>new D.TableRow({children:r.map(c=>cell(c,false))}))]}));
           out.push(para([]));
@@ -1550,6 +1619,7 @@ async function downloadWord(btn){
       return out;
     };
     const FIG=await figureAssets();
+    for(const k in FIG){ const f=FIG[k]; if(f.img&&f.img.w/f.img.h<1.9){ try{ f.side=await withCaption(f.img,f.caption); }catch(e){} } }
     const children=block(marked.lexer(notesMd));
     if($('incTrans').checked&&segments.length){
       children.push(new D.Paragraph({heading:D.HeadingLevel.HEADING_1,pageBreakBefore:true,children:[new D.TextRun('Full transcript')]}));
@@ -1561,7 +1631,7 @@ async function downloadWord(btn){
     const lvl=n=>[0,1,2,3].map(l=>({level:l,format:D.LevelFormat.DECIMAL,text:`%${l+1}.`,alignment:D.AlignmentType.START,style:{paragraph:{indent:{left:720*(l+1),hanging:360}}}}));
     const doc=new D.Document({
       creator:'Lecture Transcriber',title:docTitle(),
-      styles:{default:{document:{run:{font:F,size:23},paragraph:{spacing:{line:300}}},
+      styles:{default:{document:{run:{font:F,size:23},paragraph:{spacing:{line:300,lineRule:D.LineRuleType.AUTO}}},
         heading1:{run:{font:F,size:36,bold:true,color:'14161A'},paragraph:{spacing:{before:240,after:160}}},
         heading2:{run:{font:F,size:29,bold:true,color:'0B5D63'},paragraph:{spacing:{before:280,after:120}}},
         heading3:{run:{font:F,size:25,bold:true,color:'14161A'},paragraph:{spacing:{before:200,after:100}}},
@@ -1569,7 +1639,15 @@ async function downloadWord(btn){
       numbering:{config:[{reference:'num',levels:lvl()}]},
       sections:[{properties:{page:{margin:{top:1134,bottom:1134,left:1134,right:1134}}},children}]
     });
-    saveBlob(base()+' - notes.docx',await D.Packer.toBlob(doc));
+    let blob=await D.Packer.toBlob(doc);
+    try{
+      await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+      const z=await JSZip.loadAsync(blob); let xml=await z.file('word/document.xml').async('string');
+      xml=xml.replace(/<w:t(?: [^>]*)?>\u00a7CLR\u00a7<\/w:t>/g,'<w:br w:type="textWrapping" w:clear="all"/>');
+      { let n=0; xml=xml.replace(/<wp:docPr id="\d+"/g,()=>`<wp:docPr id="${++n}"`); }
+      z.file('word/document.xml',xml); blob=await z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+    }catch(e){ console.warn('wrap clear skipped',e); }
+    saveBlob(base()+' - notes.docx',blob);
     flash(btn,'Word file downloaded');
   }catch(e){console.error(e);status('Word export failed: '+e.message,null,true);flash(btn,'Download Word')}
 }
