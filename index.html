@@ -853,6 +853,7 @@ function cleanNotes(md){
 async function makeNotes(){
   status('Writing structured notes (they appear as they are written)...',92);
   await makeNotesText();
+  save(); clearTimeout(savingTimer); await saveEntry();
   if($('addFigs').checked||$('genFigs').checked){ try{ await addFigures(); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); status('Notes are ready. Figures were skipped: '+e.message,100); } }
 }
 async function makeNotesText(){
@@ -1002,11 +1003,12 @@ function licFmt(s){
   if(/^(by|by-nc|by-sa|by-nd|by-nc-sa|by-nc-nd)$/i.test(s)) return 'CC '+s.toUpperCase();
   return /open.?access/i.test(s)?'Open access':s;
 }
-function figureHtml(n,c,caption){
+function figureHtml(n,c,caption,dataUrl){
   const link=c.pmcid?`https://pmc.ncbi.nlm.nih.gov/articles/${c.pmcid}/`:'';
   const lic=licFmt(c.license);
   const fb=[...(PX?[viaProxy(c.img)]:[]),...c.fallbacks,...(PX?c.fallbacks.map(viaProxy):[])];
-  return `<figure class="lit-fig" data-src="${esc(c.img)}"><img src="${esc(c.img)}" data-fallback="${esc(fb.join('|'))}" alt="${esc(caption)}" loading="lazy"><figcaption><b>Figure ${n}.</b> ${esc(caption)} <span class="src">Source: ${esc(shortCite(c))}.${lic?' Licence: '+esc(lic)+'.':''} Via ${esc(c.src)}.${link?` <a href="${esc(link)}" target="_blank" rel="noopener">View article</a>`:''}</span></figcaption></figure>`;
+  const pic=dataUrl||c.img;
+  return `<figure class="lit-fig" data-src="${dataUrl?pic:esc(pic)}"><img src="${dataUrl?pic:esc(pic)}" data-fallback="${dataUrl?'':esc(fb.join('|'))}" alt="${esc(caption)}"><figcaption><b>Figure ${n}.</b> ${esc(caption)} <span class="src">Source: ${esc(shortCite(c))}.${lic?' Licence: '+esc(lic)+'.':''} Via ${esc(c.src)}.${link?` <a href="${esc(link)}" target="_blank" rel="noopener">View article</a>`:''}</span></figcaption></figure>`;
 }
 function insertFigure(md,heading,html){
   const lines=md.split('\n'); const norm=s=>s.replace(/^#+\s*/,'').replace(/[*_`]/g,'').trim().toLowerCase();
@@ -1018,8 +1020,10 @@ function insertFigure(md,heading,html){
   lines.splice(e,0,'',html,'');
   return lines.join('\n');
 }
+let figLog=[];
 async function addFigures(){
   if(!notesMd) return;
+  figLog=[];
   const base=stripFigs(notesMd);
   status('Figures: planning which concepts need one...',94);
   const plan=JSON.parse((await generate([{text:`You are a medical educator preparing illustrated study notes. Read the notes below and choose up to 6 places where a figure would genuinely help understanding: anatomy, normal physiology, mechanisms and pathways, pathology or histology, characteristic imaging appearances, classification schemes or clinical algorithms. Do not choose figures for drug doses, simple lists or definitions that need no picture.
@@ -1037,7 +1041,9 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
   if(!plan.length){ status('No figures needed for these notes.',100); return; }
   let picks=[];
   if($('addFigs').checked){
-    try{ picks=await literatureFigures(plan); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); picks=[]; }
+    if(!PX) figLog.push('Published figures only work on the Netlify address of the app.');
+    try{ picks=await literatureFigures(plan); }catch(e){ if(e.message==='cancelled') throw e; console.warn(e); figLog.push('Literature search failed: '+e.message); picks=[]; }
+    if(!picks.length) figLog.push('No published figure could be used for these notes.');
   }
   const lit=picks.length;
   if($('genFigs').checked){
@@ -1047,18 +1053,22 @@ ${base}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').figur
     for(const i of todo){
       if(abort?.signal.aborted) throw new Error('cancelled');
       status(`Figures: drawing and checking figure ${++done} of ${todo.length} (${plan[i].draw==='svg'?'diagram':'illustration'})...`,97+2*done/todo.length);
-      try{ const g=await generateFigure(plan[i],sectionText(base,plan[i].heading)); if(g) picks.push({i,gen:true,...g}); }
-      catch(e){ if(e.message==='cancelled') throw e; console.warn(e); if(/quota|429|billing|not available/i.test(e.message)) { status('Figures: image generation is not available on this key ('+e.message+').',null,true); if(plan[i].draw!=='svg') continue; } }
+      try{ const g=await generateFigure(plan[i],sectionText(base,plan[i].heading)); if(g) picks.push({i,gen:true,...g}); else figLog.push('Drawn figure for "'+plan[i].need.slice(0,60)+'" failed the accuracy check twice, so it was left out.'); }
+      catch(e){ if(e.message==='cancelled') throw e; console.warn(e); figLog.push((plan[i].draw==='svg'?'Diagram':'Illustration')+' for "'+plan[i].need.slice(0,60)+'" could not be drawn: '+e.message.slice(0,140)); }
     }
   }
   let md=base, n=0;
   const order=picks.map(p=>({...p,pos:Math.max(0,base.split('\n').findIndex(l=>/^#{1,6}\s/.test(l)&&l.toLowerCase().includes(String(plan[p.i].heading).toLowerCase().slice(0,20))))})).sort((a,b)=>a.pos-b.pos);
-  for(const p of order){ n++; md=insertFigure(md,plan[p.i].heading,p.gen?genFigureHtml(n,p.dataUrl,p.caption,p.mode):figureHtml(n,p.c,p.caption)); }
-  notesMd=md; renderNotes(); save();
+  for(const p of order){ n++; md=insertFigure(md,plan[p.i].heading,p.gen?genFigureHtml(n,p.dataUrl,p.caption,p.mode):figureHtml(n,p.c,p.caption,p.dataUrl)); }
+  notesMd=md; renderNotes(); save(); clearTimeout(savingTimer); await saveEntry();
   const g=n-lit;
-  status(n?`Added ${n} figure${n>1?'s':''}: ${lit} from peer-reviewed articles${g?`, ${g} drawn and checked by AI`:''}.`:'No figure passed the accuracy checks, so none were added.',100);
+  status((n?`Added ${n} figure${n>1?'s':''}: ${lit} from peer-reviewed articles${g?`, ${g} drawn and checked by AI`:''}.`:'No figure was added.')+(figLog.length?' Details: '+figLog.join(' '):''),100);
+  console.log('Figure report',figLog);
 }
 
+function withPictures(keep,all,imgs){
+  return keep.map(p=>{ const im=imgs[all.indexOf(p)]; let s=''; const u=im.bytes; for(let k=0;k<u.length;k+=0x8000) s+=String.fromCharCode.apply(null,u.subarray(k,k+0x8000)); return {...p,dataUrl:'data:image/jpeg;base64,'+btoa(s)}; });
+}
 async function literatureFigures(plan){
   status(`Figures: searching Open-i (NLM) and Europe PMC for ${plan.length} concepts...`,95);
   const pools=await Promise.all(plan.map(async p=>{
@@ -1083,8 +1093,9 @@ ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').ch
   await Promise.all(ranked.map(async r=>{
     for(let cand of r.list){
       if(cand.c.src==='Europe PMC') cand={...cand,c:await resolvePmcImage(cand.c)};
-      const im=await imageBytes([cand.c.img,...cand.c.fallbacks],900);
+      const im=await imageBytes([cand.c.img,...cand.c.fallbacks],1400);
       if(im){ picks.push(cand); imgs.push(im); return; }
+      figLog.push('Published figure for "'+plan[cand.i].need.slice(0,60)+'" could not be downloaded; trying the next one.');
     }
   }));
   if(!picks.length) return [];
@@ -1095,8 +1106,9 @@ ${listing}`}],true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').ch
   try{
     const chk=JSON.parse((await generate(parts,true,'Figures')).replace(/^```(?:json)?\s*|\s*```$/g,'')||'{}').checks||[];
     const ok=new Set(chk.filter(c=>c.ok).map(c=>+c.image));
-    return picks.filter((p,n)=>ok.has(n));
-  }catch(e){ if(e.message==='cancelled') throw e; return picks; }
+    picks.forEach((p,n)=>{ if(!ok.has(n)) figLog.push('Published figure for "'+plan[p.i].need.slice(0,60)+'" was rejected by the image check.'); });
+    return withPictures(picks.filter((p,n)=>ok.has(n)),picks,imgs);
+  }catch(e){ if(e.message==='cancelled') throw e; return withPictures(picks,picks,imgs); }
 }
 
 /* ===== Figures drawn by AI when no published figure fits: exact diagrams (SVG) or label-free illustrations, each checked ===== */
@@ -1615,6 +1627,7 @@ $('libList').addEventListener('click',async ev=>{
   if(act==='delete'){ const e=await LDB.get('lectures',id); if(!confirm(`Delete "${e.title}" from this device? This cannot be undone.`)) return; await LDB.del('lectures',id); await LDB.del('media',id).catch(()=>{}); if(currentId===id) currentId=null; renderLibrary(); }
 });
 $('libSearch').addEventListener('input',()=>renderLibrary());
+addEventListener('pagehide',()=>{ if(savingTimer){ clearTimeout(savingTimer); saveEntry(); } });
 $('newLecture').onclick=()=>{ if(abort) return; currentId=null; job=null; file=null; segments=[]; slides=[]; notesMd=''; $('player').hidden=true; $('fileMeta').textContent=''; $('go').disabled=true; $('results').style.display='none'; $('progress').style.display='none'; store.set('lt_current',''); renderLibrary(); $('app').scrollIntoView({behavior:'smooth'}); };
 $('libExport').onclick=async()=>{ const list=await LDB.all('lectures'); if(!list.length) return status('There are no saved lectures to back up yet.',null,true); dl('lecture-transcriber-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify({app:'lecture-transcriber',version:1,lectures:list.map(e=>({...e,hasMedia:false}))})); };
 $('libImport').onclick=()=>$('libImportFile').click();
