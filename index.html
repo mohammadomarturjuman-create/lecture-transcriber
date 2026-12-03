@@ -828,8 +828,23 @@ function deLatex(s){
     .replace(/\\(?:right)?arrow|\\to\b/g,'→').replace(/\\leftarrow/g,'←').replace(/\\mu/g,'μ').replace(/\\alpha/g,'α').replace(/\\beta/g,'β').replace(/\\gamma/g,'γ').replace(/\\Delta/g,'Δ').replace(/\\approx/g,'≈').replace(/\\%/g,'%').replace(/\\,/g,' ')
     .replace(/\^\{([^}]*)\}/g,'$1').replace(/_\{([^}]*)\}/g,'$1').replace(/ +°/g,' °').replace(/(\d) ?° ?C/g,'$1 °C');
 }
+/* remove "original phrase" style columns from Markdown tables */
+function dropOriginalColumns(md){
+  const L=md.split('\n');
+  for(let i=0;i<L.length-1;i++){
+    if(!/^\s*\|.*\|\s*$/.test(L[i])||!/^\s*\|?\s*:?-{2,}/.test(L[i+1])) continue;
+    const cells=r=>r.trim().replace(/^\||\|$/g,'').split('|');
+    const head=cells(L[i]); const drop=head.map((c,k)=>/original|arabic|french|phrase used|term used/i.test(c)?k:-1).filter(k=>k>=0);
+    if(!drop.length||drop.length>=head.length) continue;
+    let j=i; while(j<L.length&&/^\s*\|.*\|\s*$/.test(L[j])){ L[j]='| '+cells(L[j]).filter((c,k)=>!drop.includes(k)).map(s=>s.trim()).join(' | ')+' |'; j++; }
+    i=j;
+  }
+  return L.join('\n');
+}
+/* applied to every set of notes, old or new, whenever they are shown, copied or exported */
+function tidyNotes(md){ return md?dropOriginalColumns(deLatex(md)):md; }
 function cleanNotes(md){
-  md=deLatex(md);
+  md=tidyNotes(md);
   md=md.replace(/[ \t]*[\[(](?:at |from |around )?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:\s*[-\u2013]\s*(?:\d{1,2}:)?\d{1,2}:\d{2})?[\])]/g,'');
   md=md.replace(/\s*\[(?:\?|inaudible|unclear)\]/gi,'');
   md=md.replace(/^(#{1,6})\s*(?:questions? to verify|unclear (?:passages|points|items)|points? to (?:clarify|verify)|items? to verify|clarifications?(?: needed)?|open questions)\b[^\n]*\n[\s\S]*?(?=^#{1,6}\s|(?![\s\S]))/gim,'');
@@ -893,6 +908,7 @@ function renderSegs(){
   if(!notesMd)$('notes').innerHTML='<p class="empty">Notes will appear after the transcript is complete.</p>';
 }
 function renderNotes(){
+  notesMd=tidyNotes(notesMd);
   const html=window.marked?marked.parse(notesMd):'<pre>'+esc(notesMd)+'</pre>';
   $('notes').innerHTML=window.DOMPurify?DOMPurify.sanitize(html):html;
   const h=notesMd.match(/^#\s+(.+)/m);$('resTitle').textContent=h?h[1]:'Results';
@@ -1579,7 +1595,7 @@ async function openEntry(id,scroll=true){
   const e=await LDB.get('lectures',id); if(!e) return;
   if(abort) return status('Finish or cancel the current transcription first.',null,true);
   currentId=id; job=null; $('resume').hidden=true;
-  segments=e.segments||[]; slides=e.slides||[]; notesMd=e.notesMd||''; duration=e.duration||0;
+  segments=e.segments||[]; slides=e.slides||[]; notesMd=tidyNotes(e.notesMd||''); duration=e.duration||0;
   if(e.style) $('style').value=e.style;
   file=null; mediaSavedFor=id; const p=$('player');
   const m=e.hasMedia?await LDB.get('media',id).catch(()=>null):null;
