@@ -1003,10 +1003,12 @@ async function resolvePmcImage(c){
   }catch(e){}
   return c;
 }
-async function imageBytes(urls,maxW=1400){
+async function imageBytes(urls,maxW=1400,ms=25000,parallel=false){
+  if(parallel){ const list=urls.filter(Boolean); if(!list.length) return null;
+    try{ return await Promise.any(list.map(u=>imageBytes([u],maxW,ms).then(r=>r||Promise.reject(new Error('no image'))))); }catch(e){ return null; } }
   for(const u of urls){
     try{
-      const blob=await fetchT(u,25000,'blob'); if(!blob||blob.size<500||!/^image\//.test(blob.type||'image/')) continue;
+      const blob=await fetchT(u,/^data:/.test(u)?60000:ms,'blob'); if(!blob||blob.size<500||!/^image\//.test(blob.type||'image/')) continue;
       const bmp=await createImageBitmap(blob); const s=Math.min(1,maxW/bmp.width);
       const c=document.createElement('canvas'); c.width=Math.round(bmp.width*s); c.height=Math.round(bmp.height*s);
       const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(bmp,0,0,c.width,c.height);
@@ -1247,7 +1249,7 @@ async function figureAssets(){
   await Promise.all([...doc.querySelectorAll('figure.lit-fig')].map(async f=>{
     const im=f.querySelector('img'); const src=f.dataset.src||im?.getAttribute('src');
     const urls=[src,...String(im?.dataset.fallback||'').split('|').filter(Boolean)];
-    out[src]={img:await imageBytes(urls,1400),caption:(f.querySelector('figcaption')?.textContent||'').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim(),link:f.querySelector('a')?.href||''};
+    out[src]={img:await imageBytes(urls,1400,8000,!/^data:/.test(src)),caption:(f.querySelector('figcaption')?.textContent||'').replace(/\s+/g,' ').replace(/\s*View article\s*$/,'').trim(),link:f.querySelector('a')?.href||''};
   }));
   return out;
 }
@@ -1278,7 +1280,16 @@ $('copyClose').onclick=()=>{$('copyBox').hidden=true};
 $('copySelect').onclick=()=>{$('copyArea').focus();$('copyArea').setSelectionRange(0,$('copyArea').value.length);try{document.execCommand('copy')&&flash($('copySelect'),'Copied')}catch(e){}};
 
 /* downloads */
-const saveBlob = (name,blob) => {const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)};
+const saveBlob = (name,blob,label) => {
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+  if(label){ /* backup for phones that block automatic downloads */
+    status(label+' ready. If the download did not start, ',100);
+    const l=document.createElement('a');l.href=url;l.target='_blank';l.rel='noopener';l.download=name;l.textContent='open the '+label;
+    $('status').append(l,document.createTextNode('.'));
+  }
+  setTimeout(()=>URL.revokeObjectURL(url),10*60000);
+};
 const dl = (name,txt) => saveBlob(name,new Blob([txt],{type:'text/plain;charset=utf-8'}));
 const base = () => (file?.name||JSON.parse(store.get('lt_last')||'{}').name||'recording').replace(/\.[^.]+$/,'');
 const libs = {};
@@ -1516,11 +1527,15 @@ async function buildPdf(){
   doc.setTitle(clean(title));doc.setCreator('Lecture Transcriber');doc.setProducer('Lecture Transcriber');
   return new Blob([await doc.save()],{type:'application/pdf'});
 }
+let exporting=false;
 async function downloadPdf(btn){
   if(!notesMd) return status('Generate the notes first.',null,true);
-  flash(btn,'Preparing PDF...');
-  try{saveBlob(base()+' - notes.pdf',await buildPdf());flash(btn,'PDF downloaded')}
-  catch(e){console.error(e);status('PDF export failed: '+e.message,null,true);flash(btn,'Download PDF')}
+  if(exporting) return;
+  exporting=true; const label=btn.dataset.label||(btn.dataset.label=btn.textContent); btn.textContent='Preparing PDF...'; btn.disabled=true;
+  status('Preparing the PDF (fonts and figures)...',null);
+  try{ saveBlob(base()+' - notes.pdf',await buildPdf(),'PDF'); }
+  catch(e){ console.error(e); status('PDF export failed: '+e.message,null,true); }
+  finally{ exporting=false; btn.disabled=false; btn.textContent=label; }
 }
 
 /* picture with its caption underneath, as one image (used for side-by-side figures in Word) */
@@ -1540,7 +1555,9 @@ async function withCaption(img,caption){
 }
 async function downloadWord(btn){
   if(!notesMd) return status('Generate the notes first.',null,true);
-  flash(btn,'Preparing Word file...');
+  if(exporting) return;
+  exporting=true; const wlabel=btn.dataset.label||(btn.dataset.label=btn.textContent); btn.textContent='Preparing Word file...'; btn.disabled=true;
+  status('Preparing the Word file (figures and layout)...',null);
   try{
     await loadScript('https://cdn.jsdelivr.net/npm/docx@9.5.1/dist/index.iife.js');
     const D=window.docx, F=font().word;
@@ -1647,9 +1664,9 @@ async function downloadWord(btn){
       { let n=0; xml=xml.replace(/<wp:docPr id="\d+"/g,()=>`<wp:docPr id="${++n}"`); }
       z.file('word/document.xml',xml); blob=await z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
     }catch(e){ console.warn('wrap clear skipped',e); }
-    saveBlob(base()+' - notes.docx',blob);
-    flash(btn,'Word file downloaded');
-  }catch(e){console.error(e);status('Word export failed: '+e.message,null,true);flash(btn,'Download Word')}
+    saveBlob(base()+' - notes.docx',blob,'Word file');
+  }catch(e){console.error(e);status('Word export failed: '+e.message,null,true);}
+  finally{ exporting=false; btn.disabled=false; btn.textContent=wlabel; }
 }
 
 $('copyNotes').onclick=e=>copyOut(notesText(),notesHtml(),e.target);
